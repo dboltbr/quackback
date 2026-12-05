@@ -42,7 +42,8 @@ RUN bun run --filter @quackback/widget build
 
 # Build the TanStack Start application
 WORKDIR /app/apps/web
-RUN bun run build
+ARG VITE_DBOLT_SOURCE_REVISION
+RUN printf '%s' "$VITE_DBOLT_SOURCE_REVISION" | grep -Eq '^[0-9a-f]{40}$' && bun run build
 
 # Patch Nitro's lazy SSR loading: Nitro wraps the SSR renderer chunk in
 # `defineLazyEventHandler(() => import("./_chunks/ssr-renderer.mjs"))` which
@@ -120,6 +121,7 @@ COPY --from=builder --chown=quackback:nodejs /app/packages/db/drizzle ./drizzle
 
 # Copy entrypoint script
 COPY --chown=quackback:nodejs apps/web/docker-entrypoint.sh ./docker-entrypoint.sh
+COPY --chown=quackback:nodejs LICENSE NOTICE ./
 RUN chmod +x ./docker-entrypoint.sh
 
 # Create writable directories for Bun runtime

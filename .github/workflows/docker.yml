@@ -1,196 +1,170 @@
 name: Docker
 
 on:
+  pull_request:
+    branches: [dbolt]
   push:
-    branches: [main]
-    tags: ['v*']
-  workflow_dispatch:
-    inputs:
-      sha:
-        description: "Commit SHA or ref to build (e.g. a release tag's commit). Use with image_tag to republish that commit. Leave blank to build the branch you dispatched from."
-        required: false
-        default: ''
-      image_tag:
-        description: 'Image tag to publish as (e.g. 0.10.5). Leave blank to tag with the branch name. Required when sha is set, so a dispatch does not mint a sha-* package tag.'
-        required: false
-        default: ''
+    tags: ['v*-dbolt.*']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
 
 env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  IMAGE: ghcr.io/dboltbr/quackback
 
 concurrency:
-  group: docker-${{ github.ref }}-${{ inputs.image_tag || inputs.sha || github.sha }}
-  cancel-in-progress: true
+  group: docker-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  # Build each architecture on its OWN native runner — free arm64 hosted
-  # runners (ubuntu-24.04-arm) are GA for public repos — in parallel, pushing
-  # each as an untagged per-arch image BY DIGEST. Native beats QEMU here: the
-  # image runs `bun install` plus two Vite/TanStack production builds, which are
-  # far too slow under arm64 emulation (and risk job timeouts).
-  #
-  # Two images: the app, and the browser reader sidecar (docker/browser), which
-  # is published beside it as <repo>-browser so self-hosters and cloud pull it
-  # instead of building it.
+  verify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4
+      - uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          platforms: linux/amd64
+          tags: quackback:pr
+          build-args: VITE_DBOLT_SOURCE_REVISION=${{ github.event.pull_request.head.sha }}
+          load: true
+          push: false
+      - name: Boot with a limited Postgres role and check probes and source
+        env:
+          REVISION: ${{ github.event.pull_request.head.sha }}
+        run: timeout --kill-after=10s 240s bash scripts/dbolt-image-smoke.sh quackback:pr "$REVISION"
+
+  authorize:
+    if: github.event_name == 'push' && github.ref_protected && github.repository == 'dboltbr/quackback'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      revision: ${{ steps.source.outputs.revision }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require an eligible version and a commit merged on dbolt
+        id: source
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-dbolt\.[1-9][0-9]*$ ]]
+          git merge-base --is-ancestor HEAD refs/remotes/origin/dbolt
+          printf 'revision=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        image: [app, browser]
-        platform: [linux/amd64, linux/arm64]
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-          - image: app
-            file: ./apps/web/Dockerfile
-            suffix: ''
-          - image: browser
-            file: ./docker/browser/Dockerfile
-            suffix: '-browser'
+    needs: authorize
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
-    steps:
-      - name: Prepare platform pair
-        env:
-          PLATFORM: ${{ matrix.platform }}
-        run: echo "PLATFORM_PAIR=${PLATFORM//\//-}" >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-        with:
-          # On workflow_dispatch, build the requested sha/ref (re-release of an
-          # exact source commit); otherwise build the pushed ref as usual.
-          ref: ${{ github.event.inputs.sha || github.ref }}
-
-      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4
-
-      - name: Resolve lowercase image ref
-        env:
-          SUFFIX: ${{ matrix.suffix }}
-        run: echo "IMAGE=${REGISTRY}/$(printf '%s' "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')${SUFFIX}" >> "$GITHUB_ENV"
-
-      - uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push by digest
-        id: build
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
-        with:
-          context: .
-          file: ${{ matrix.file }}
-          platforms: ${{ matrix.platform }}
-          # No tags here — the manifest list (and its tags) is assembled in the
-          # merge job; each leg pushes an untagged per-arch image by digest.
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          # Per-image, per-arch cache scope so the runners don't clobber each
-          # other. The app keeps its old scope name, and with it its cache.
-          cache-from: type=gha,scope=${{ matrix.image == 'app' && env.PLATFORM_PAIR || format('{0}-{1}', matrix.image, env.PLATFORM_PAIR) }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image == 'app' && env.PLATFORM_PAIR || format('{0}-{1}', matrix.image, env.PLATFORM_PAIR) }}
-
-      - name: Export digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          mkdir -p /tmp/digests
-          touch "/tmp/digests/${DIGEST#sha256:}"
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: digests-${{ matrix.image }}-${{ env.PLATFORM_PAIR }}
-          path: /tmp/digests/*
-          if-no-files-found: error
-          retention-days: 1
-
-  # Assemble the multi-arch manifest list (OCI image index) from the per-arch
-  # digests and apply the moving tags (`main` on branch pushes, `X.Y.Z` +
-  # `latest` on v* tags). Do not attach Cosign signature tags: they clutter
-  # the package with sha256-*.sig versions and are unused.
-  #
-  # One leg per image, run even when the other image failed to build, so a
-  # broken browser build never holds back the app image (the fleet pulls it).
-  # Each leg refuses to publish unless both of its architectures built.
-  merge:
-    runs-on: ubuntu-latest
-    needs: [build]
-    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - image: app
-            suffix: ''
-          - image: browser
-            suffix: '-browser'
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: ${{ needs.authorize.outputs.revision }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4
+      - uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: image
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          build-args: VITE_DBOLT_SOURCE_REVISION=${{ needs.authorize.outputs.revision }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/dboltbr/quackback
+            org.opencontainers.image.revision=${{ needs.authorize.outputs.revision }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+          provenance: false
+          sbom: false
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Smoke-test the exact published architecture digest
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          REVISION: ${{ needs.authorize.outputs.revision }}
+        run: |
+          timeout 120s docker pull "$IMAGE@$DIGEST"
+          timeout --kill-after=10s 240s bash scripts/dbolt-image-smoke.sh "$IMAGE@$DIGEST" "$REVISION"
+          printf '%s\n' "$DIGEST" > digest
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digest
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [authorize, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
-      contents: read
       packages: write
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          path: /tmp/digests
-          pattern: digests-${{ matrix.image }}-*
-          merge-multiple: true
-
+          path: digests
+          pattern: digest-*
       - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4
-
-      - name: Resolve lowercase image ref
-        env:
-          SUFFIX: ${{ matrix.suffix }}
-        run: echo "IMAGE=${REGISTRY}/$(printf '%s' "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')${SUFFIX}" >> "$GITHUB_ENV"
-
       - uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
-        id: meta
-        with:
-          images: ${{ env.IMAGE }}
-          # The branch-name tag covers branch pushes AND manual dispatches that
-          # build the dispatched branch itself (no sha/image_tag override).
-          tags: |
-            type=ref,event=branch,enable=${{ github.event.inputs.sha == '' && github.event.inputs.image_tag == '' }}
-            type=semver,pattern={{version}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
-            type=raw,value=${{ github.event.inputs.image_tag }},enable=${{ github.event_name == 'workflow_dispatch' && github.event.inputs.image_tag != '' }}
-
-      - name: Require a publish tag
+      - name: Publish and verify the versioned index
         env:
-          TAGS: ${{ steps.meta.outputs.tags }}
+          REVISION: ${{ needs.authorize.outputs.revision }}
         run: |
-          if [ -z "$TAGS" ]; then
-            echo 'docker/metadata-action produced no tags. For workflow_dispatch with sha, pass image_tag (e.g. 0.13.2).'
+          ref="$IMAGE:$GITHUB_REF_NAME"
+          amd64=$(<digests/digest-amd64/digest)
+          arm64=$(<digests/digest-arm64/digest)
+          [[ "$amd64" =~ ^sha256:[0-9a-f]{64}$ && "$arm64" =~ ^sha256:[0-9a-f]{64}$ && "$amd64" != "$arm64" ]]
+          if current=$(timeout 30s docker buildx imagetools inspect "$ref" 2>&1); then
+            echo 'This version already exists; not replacing it.'
+            exit 1
+          elif ! grep -qiE 'not found|manifest unknown' <<< "$current"; then
+            echo 'Could not confirm the version is unused.'
             exit 1
           fi
-
-      - name: Require both architectures
-        working-directory: /tmp/digests
-        run: |
-          if [ "$(ls | wc -l)" -ne 2 ]; then
-            echo "Expected an amd64 and an arm64 digest for ${{ matrix.image }}, found: $(ls | tr '\n' ' ')"
-            exit 1
-          fi
-
-      - name: Create manifest list and push
-        working-directory: /tmp/digests
-        run: |
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf "${IMAGE}@sha256:%s " *)
-
-      - name: Capture image index digest
-        id: index
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          DIGEST=$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest.Digest}}' | tr -d '"')
-          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          timeout 60s docker buildx imagetools create \
+            --annotation 'index:org.opencontainers.image.source=https://github.com/dboltbr/quackback' \
+            --annotation "index:org.opencontainers.image.revision=$REVISION" \
+            --annotation "index:org.opencontainers.image.version=$GITHUB_REF_NAME" \
+            --tag "$ref" "$IMAGE@$amd64" "$IMAGE@$arm64"
+          digest=$(timeout 30s docker buildx imagetools inspect "$ref" --format '{{json .Manifest.Digest}}' | jq -er '.')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          timeout 30s docker buildx imagetools inspect "$IMAGE@$digest" --raw |
+            jq -e --arg revision "$REVISION" --arg amd64 "$amd64" --arg arm64 "$arm64" '
+              .mediaType == "application/vnd.oci.image.index.v1+json" and
+              .annotations["org.opencontainers.image.revision"] == $revision and
+              ([.manifests[] | [.platform.os, .platform.architecture, .digest]] | sort) ==
+                [["linux", "amd64", $amd64], ["linux", "arm64", $arm64]]
+            '
+          # shellcheck disable=SC2016
+          printf 'Image: `%s@%s`\n\nSource: https://github.com/dboltbr/quackback/tree/%s\n' \
+            "$ref" "$digest" "$REVISION" >> "$GITHUB_STEP_SUMMARY"

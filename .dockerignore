@@ -45,6 +45,5 @@ docker-compose*.yml
 # Misc
 *.md
 !README.md
-LICENSE*
 .DS_Store
 *.tsbuildinfo

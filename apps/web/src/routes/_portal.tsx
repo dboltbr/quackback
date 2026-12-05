@@ -354,6 +354,21 @@ function PortalPreviewBridge({ enabled, children }: { enabled: boolean; children
   return enabled ? <PortalPreviewFrame>{children}</PortalPreviewFrame> : <>{children}</>
 }
 
+function PortalSourceFooter() {
+  const revision = import.meta.env.VITE_DBOLT_SOURCE_REVISION
+  if (typeof revision !== 'string' || !/^[0-9a-f]{40}$/.test(revision)) return null
+  return (
+    <footer className="px-4 py-3 text-center text-sm text-muted-foreground">
+      <a
+        className="underline underline-offset-4"
+        href={`https://github.com/dboltbr/quackback/tree/${revision}`}
+      >
+        Código-fonte
+      </a>
+    </footer>
+  )
+}
+
 function PortalLayout() {
   const loaderData = Route.useLoaderData()
   // Selected: the search and the route context are new objects after every
@@ -389,6 +404,7 @@ function PortalLayout() {
             autoOpenSignin={gate.autoOpenSignin}
           />
         </Suspense>
+        <PortalSourceFooter />
       </>
     )
   }
@@ -453,6 +469,7 @@ function PortalLayout() {
                   <Outlet />
                 </FileViewerProvider>
               </main>
+              <PortalSourceFooter />
               <AuthDialog authConfig={authConfig} workspaceName={workspaceName} />
             </div>
           </PortalPreviewBridge>
