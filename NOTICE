@@ -1,0 +1,7 @@
+Quackback — https://github.com/QuackbackIO/quackback
+
+Modified by DBolt on 2026-12-05: suppress the optional Powered by badge in
+self-hosted builds and provide a link to the exact corresponding source.
+This distribution remains under the GNU Affero General Public License,
+version 3; see LICENSE. Upstream copyright and license notices remain in the
+corresponding source, linked from the portal footer.
