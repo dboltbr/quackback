@@ -64,8 +64,8 @@ port=$(timeout 15s docker port "$app" 3000/tcp)
 mail_port=$(timeout 15s docker port "$mailpit" 8025/tcp)
 base="http://${port:?}"
 mail="http://${mail_port:?}"
-request() { timeout 15s curl --max-time 10s -sS -H 'Host: 127.0.0.1:3000' "$@"; }
-if ! timeout 105s curl --max-time 5s --retry 25 --retry-delay 1 --retry-all-errors \
+request() { timeout 15s curl --max-time 10 -sS -H 'Host: 127.0.0.1:3000' "$@"; }
+if ! timeout 105s curl --max-time 5 --retry 25 --retry-delay 1 --retry-all-errors \
   --retry-max-time 100 --fail --silent --show-error -H 'Host: 127.0.0.1:3000' \
   "$base/api/health/ready" | jq -e '.status == "ok"'; then
   timeout 15s docker inspect --format 'status={{.State.Status}} exit={{.State.ExitCode}}' "$app" >&2
@@ -87,9 +87,9 @@ request --fail --output /dev/null -H 'Origin: http://127.0.0.1:3000' \
   -H 'Content-Type: application/json' \
   --data '{"email":"demo@example.com","redirectTo":"/auth/reset-password"}' \
   "$base/api/auth/request-password-reset"
-message=$(timeout 15s curl --max-time 10s --fail --silent --show-error "$mail/api/v1/messages" |
+message=$(timeout 15s curl --max-time 10 --fail --silent --show-error "$mail/api/v1/messages" |
   jq -er '.messages[] | select(.Subject | startswith("Reset your")) | .ID')
-timeout 15s curl --max-time 10s --fail --silent --show-error "$mail/api/v1/message/$message" |
+timeout 15s curl --max-time 10 --fail --silent --show-error "$mail/api/v1/message/$message" |
   jq -e '(.HTML | contains("Reset your password")) and
     ([.HTML, .Text] | all(contains("Powered by Quackback") | not))'
 
