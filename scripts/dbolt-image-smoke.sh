@@ -2,8 +2,6 @@
 set -euo pipefail
 
 image=${1:?image required}
-revision=${2:?source revision required}
-[[ "$revision" =~ ^[0-9a-f]{40}$ ]]
 
 tmp=$(mktemp -d)
 project="quackback-smoke-$(basename "$tmp" | tr '[:upper:]' '[:lower:]' | tr -cd '[:alnum:]')"
@@ -73,13 +71,18 @@ if ! timeout 105s curl --max-time 5 --retry 25 --retry-delay 1 --retry-all-error
 fi
 request --fail "$base/api/health/live" | jq -e '.status == "ok"'
 request --fail -H 'Accept: text/html' -H 'Accept-Language: en' "$base/" > "$tmp/portal.html"
-grep -Fq "href=\"https://github.com/dboltbr/quackback/tree/$revision\">Código-fonte</a>" "$tmp/portal.html"
 request --fail -H 'Accept: text/html' -H 'Accept-Language: en' "$base/widget/" > "$tmp/widget.html"
 for page in portal widget; do
   if grep -Eq 'utm_source=powered-by' "$tmp/$page.html"; then
     echo "Unexpected Powered by badge in $page" >&2
     exit 1
   fi
+  for hidden in 'Código-fonte' 'github.com/dboltbr/quackback'; do
+    if grep -Fq "$hidden" "$tmp/$page.html"; then
+      echo "Unexpected source link in $page: $hidden" >&2
+      exit 1
+    fi
+  done
 done
 timeout 15s docker exec "$app" sh -c 'test -s /app/LICENSE && test -s /app/NOTICE'
 
@@ -96,4 +99,4 @@ timeout 15s curl --max-time 10 --fail --silent --show-error "$mail/api/v1/messag
 compose stop -t 1 postgres
 [[ $(request --output /dev/null --write-out '%{http_code}' "$base/api/health/ready") == 503 ]]
 request --fail "$base/api/health/live" | jq -e '.status == "ok"'
-echo 'Limited-role boot, portal source link, notices, email badge and probe behavior passed.'
+echo 'Limited-role boot, no source link, notices, email badge and probe behavior passed.'

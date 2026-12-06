@@ -37,13 +37,10 @@ jobs:
           file: apps/web/Dockerfile
           platforms: linux/amd64
           tags: quackback:pr
-          build-args: VITE_DBOLT_SOURCE_REVISION=${{ github.event.pull_request.head.sha }}
           load: true
           push: false
-      - name: Boot with a limited Postgres role and check probes and source
-        env:
-          REVISION: ${{ github.event.pull_request.head.sha }}
-        run: timeout --kill-after=10s 240s bash scripts/dbolt-image-smoke.sh quackback:pr "$REVISION"
+      - name: Boot with a limited Postgres role and check probes and branding
+        run: timeout --kill-after=10s 240s bash scripts/dbolt-image-smoke.sh quackback:pr
 
   authorize:
     if: github.event_name == 'push' && github.ref_protected && github.repository == 'dboltbr/quackback'
@@ -95,7 +92,6 @@ jobs:
           context: .
           file: apps/web/Dockerfile
           platforms: linux/${{ matrix.arch }}
-          build-args: VITE_DBOLT_SOURCE_REVISION=${{ needs.authorize.outputs.revision }}
           labels: |
             org.opencontainers.image.source=https://github.com/dboltbr/quackback
             org.opencontainers.image.revision=${{ needs.authorize.outputs.revision }}
@@ -107,10 +103,9 @@ jobs:
       - name: Smoke-test the exact published architecture digest
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
-          REVISION: ${{ needs.authorize.outputs.revision }}
         run: |
           timeout 120s docker pull "$IMAGE@$DIGEST"
-          timeout --kill-after=10s 240s bash scripts/dbolt-image-smoke.sh "$IMAGE@$DIGEST" "$REVISION"
+          timeout --kill-after=10s 240s bash scripts/dbolt-image-smoke.sh "$IMAGE@$DIGEST"
           printf '%s\n' "$DIGEST" > digest
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
