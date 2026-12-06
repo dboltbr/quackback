@@ -42,8 +42,7 @@ RUN bun run --filter @quackback/widget build
 
 # Build the TanStack Start application
 WORKDIR /app/apps/web
-ARG VITE_DBOLT_SOURCE_REVISION
-RUN printf '%s' "$VITE_DBOLT_SOURCE_REVISION" | grep -Eq '^[0-9a-f]{40}$' && bun run build
+RUN bun run build
 
 # Patch Nitro's lazy SSR loading: Nitro wraps the SSR renderer chunk in
 # `defineLazyEventHandler(() => import("./_chunks/ssr-renderer.mjs"))` which

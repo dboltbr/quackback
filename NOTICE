@@ -1,9 +1,11 @@
 Quackback — https://github.com/QuackbackIO/quackback
 
 Modified by DBolt on 2026-12-05: suppress the optional Powered by badge in
-self-hosted builds, provide a link to the exact corresponding source, and
-reconcile portal admission from a configured OIDC provider on sign-in.
-This build also backports the upstream cross-spawn 7.1.2 dependency pin.
-This distribution remains under the GNU Affero General Public License,
+self-hosted builds, reconcile portal admission from a configured OIDC provider
+on sign-in, and keep every GitHub reference out of the customer-visible
+portal. This build also backports the upstream cross-spawn 7.1.2 dependency
+pin. This distribution remains under the GNU Affero General Public License,
 version 3; see LICENSE. Upstream copyright and license notices remain in the
-corresponding source, linked from the portal footer.
+corresponding source. The offer of Corresponding Source under AGPL-3.0
+section 13 is published in DBolt's terms of service, which deliver the source
+on request.
