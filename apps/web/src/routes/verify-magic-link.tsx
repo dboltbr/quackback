@@ -1,5 +1,6 @@
 import { nameInitial } from '@/lib/shared/utils/initial'
-import { createFileRoute } from '@tanstack/react-router'
+import { QuackbackPageMark, WorkspacePageMark } from '@/components/auth/quackback-page-mark'
+import { createFileRoute, useRouteContext } from '@tanstack/react-router'
 import { useState, useEffect } from 'react'
 import { ArrowPathIcon } from '@heroicons/react/24/solid'
 import { Button } from '@/components/ui/button'
@@ -77,13 +78,16 @@ function InvitationVerifyPage({
   invitationId: string
 }) {
   const [branding, setBranding] = useState<InviteBranding | null>(null)
+  const workspaceName =
+    useRouteContext({ from: '__root__', select: (context) => context.settings?.name }) ??
+    'Quackback'
   const [isLoading, setIsLoading] = useState(false)
 
   useEffect(() => {
     getInviteBrandingFn({ data: invitationId })
       .then(setBranding)
-      .catch(() => setBranding({ workspaceName: 'Quackback', logoUrl: null, inviterName: null }))
-  }, [invitationId])
+      .catch(() => setBranding({ workspaceName, logoUrl: null, inviterName: null }))
+  }, [invitationId, workspaceName])
 
   function handleAccept() {
     setIsLoading(true)
@@ -95,7 +99,8 @@ function InvitationVerifyPage({
   }
 
   return (
-    <PageShell>
+    // The card names the workspace. Only a teammate's invitation shows Quackback too.
+    <PageShell mark={callbackURL?.includes('/complete-signup/') ? <QuackbackPageMark /> : null}>
       <Card>
         {branding ? (
           <>
@@ -118,7 +123,7 @@ function InvitationVerifyPage({
         <Button onClick={handleAccept} disabled={isLoading} className="mt-6 w-full h-11">
           {isLoading ? (
             <>
-              <ArrowPathIcon className="mr-2 h-4 w-4 animate-spin" />
+              <ArrowPathIcon className="me-2 h-4 w-4 animate-spin" />
               Setting up...
             </>
           ) : (
@@ -226,7 +231,13 @@ function WorkspaceIdentity({ branding }: { branding: InviteBranding }) {
   )
 }
 
-function PageShell({ children }: { children: React.ReactNode }) {
+function PageShell({
+  children,
+  mark = <WorkspacePageMark />,
+}: {
+  children: React.ReactNode
+  mark?: React.ReactNode
+}) {
   return (
     <div className="relative flex min-h-screen items-center justify-center bg-background overflow-hidden px-4">
       <div
@@ -239,10 +250,7 @@ function PageShell({ children }: { children: React.ReactNode }) {
         }}
       />
       <div className="relative w-full max-w-md py-12">
-        <div className="mb-8 flex items-center justify-center gap-2">
-          <img src="/logo.png" alt="" className="h-6 w-6 rounded" />
-          <span className="text-sm font-medium text-muted-foreground">Quackback</span>
-        </div>
+        {mark}
         {children}
       </div>
     </div>

@@ -10,7 +10,8 @@
  * Result of parsing an inbound webhook payload.
  */
 export interface InboundWebhookResult {
-  /** Verified scope from the signed event, never inferred from the current connection. */
+  presentation?: import('./types').RemotePresentation
+  /** Verified scope: from a signed event, or confirmed by reading the item back from the connection. */
   destinationId?: string
   occurredAt?: string
   /** The external issue ID that changed status */
@@ -33,7 +34,7 @@ export interface InboundWebhookResult {
  * Handler interface for inbound webhooks from external platforms.
  */
 export interface InboundWebhookHandler {
-  /** Automatic adapters supply signed destination and revision evidence. */
+  /** Automatic adapters supply verified destination and revision evidence: from a signed event, or read back from the provider. */
   statusMode: 'automatic' | 'review'
   /** Acknowledge setup challenges without accepting events or storing untrusted secrets. */
   handshake?(request: Request): Response | null
@@ -41,8 +42,15 @@ export interface InboundWebhookHandler {
   /**
    * Verify the webhook signature/authenticity.
    * Returns `true` if valid, or a `Response` for handshake challenges or auth failures.
+   * `context.config` is the stored integration config, for adapters whose signature
+   * covers registration details (Trello signs over the callback URL it was given).
    */
-  verifySignature(request: Request, body: string, secret: string): Promise<true | Response>
+  verifySignature(
+    request: Request,
+    body: string,
+    secret: string,
+    context?: { config: Record<string, unknown> }
+  ): Promise<true | Response>
 
   /**
    * Runs in the durable worker. Return null for irrelevant events, an array

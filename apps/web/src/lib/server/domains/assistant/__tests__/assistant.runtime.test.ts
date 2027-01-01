@@ -187,6 +187,7 @@ const DEFAULT_RUNTIME_CONFIG: AssistantRuntimeConfig = {
           status: false,
         },
         toolRules: {},
+        handoff: true,
       },
       copilot: {
         capabilities: { qa: true },
@@ -414,6 +415,7 @@ describe('mockRuntimeConfig helper', () => {
               status: true,
             },
             toolRules: {},
+            handoff: true,
           },
         },
       },
@@ -713,7 +715,7 @@ describe('runAssistantTurn', () => {
     })
     expect(deltas.join('')).toBe('Use the reset link.')
     // Retrieval was called through the tool, audience-scoped.
-    expect(mockRetrieve).toHaveBeenCalledWith('reset password', { audience: 'public' })
+    expect(mockRetrieve).toHaveBeenCalledWith('reset password', { audience: 'public', topK: 15 })
   })
 
   it('rejects workspace assistant on a public surface before inference', async () => {
@@ -744,7 +746,7 @@ describe('runAssistantTurn', () => {
     mockRuntimeConfig({ config: { agents: { copilot } } })
     mockRetrieve.mockImplementation(async (actualQuery, options) => {
       expect(actualQuery).toBe(query)
-      expect(options).toEqual({ audience: 'team' })
+      expect(options).toEqual({ audience: 'team', topK: 15 })
       return [makeKbArticle('article_setup')]
     })
     mockCountAssignedSkills.mockImplementation(async (agent) => (agent === 'copilot' ? 1 : 0))
@@ -985,7 +987,10 @@ describe('runAssistantTurn', () => {
     // the KB's own 'team' HelpCenterAudience at the toolspec boundary — never
     // a caller-suppliable value, since AssistantTurnInput has no audience
     // field at all.
-    expect(mockRetrieve).toHaveBeenCalledWith('internal escalation policy', { audience: 'team' })
+    expect(mockRetrieve).toHaveBeenCalledWith('internal escalation policy', {
+      audience: 'team',
+      topK: 15,
+    })
   })
 
   it('sets internalSourced when retrieval returns mixed public/internal sources but the final cites only public', async () => {
@@ -1259,6 +1264,47 @@ describe('runAssistantTurn', () => {
       attempted: ['Asked the customer to retry once.'],
       recommendedNextStep: 'Review the account and reproduce the failure.',
     })
+  })
+
+  it('offers handoff_to_human on a real customer turn while handoff is on', async () => {
+    mockChat.mockImplementation(() => chunkStream(completeRun({ text: 'ok', citations: [] })))
+
+    await runAssistantTurn({
+      ...baseInput,
+      conversationId: 'conversation_1' as never,
+      messages: customerAsks('can I talk to a person?'),
+    })
+
+    const opts = mockChat.mock.calls.at(-1)?.[0] as {
+      tools: Array<{ name: string }>
+      systemPrompts: string[]
+    }
+    expect(opts.tools.map((tool) => tool.name)).toContain('handoff_to_human')
+    expect(opts.systemPrompts.join('\n')).not.toContain('say plainly that you cannot transfer them')
+  })
+
+  it('withholds handoff_to_human and says it cannot transfer when handoff is off', async () => {
+    mockRuntimeConfig({
+      config: {
+        agents: { agent: { ...DEFAULT_RUNTIME_CONFIG.config.agents.agent, handoff: false } },
+      },
+    })
+    mockChat.mockImplementation(() => chunkStream(completeRun({ text: 'ok', citations: [] })))
+
+    await runAssistantTurn({
+      ...baseInput,
+      conversationId: 'conversation_1' as never,
+      messages: customerAsks('can I talk to a person?'),
+    })
+
+    const opts = mockChat.mock.calls.at(-1)?.[0] as {
+      tools: Array<{ name: string }>
+      systemPrompts: string[]
+    }
+    expect(opts.tools.map((tool) => tool.name)).not.toContain('handoff_to_human')
+    const prompt = opts.systemPrompts.join('\n')
+    expect(prompt).toContain('say plainly that you cannot transfer them')
+    expect(prompt).not.toContain('handoff_to_human')
   })
 
   it('ignores a handoff-shaped custom output field when no handoff tool was called', async () => {

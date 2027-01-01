@@ -32,11 +32,13 @@ import {
   isAiClientConfigured,
   structuredOutputProviderOptions,
 } from '@/lib/server/domains/ai/config'
+import { outputBudgetOptions } from '@/lib/server/domains/ai/output-budget'
 import { getChatModel } from '@/lib/server/domains/ai/models'
 import { createUsageLoggingMiddleware } from '@/lib/server/domains/ai/usage-middleware'
 import { enforceAiTokenBudget } from '@/lib/server/domains/settings/tier-enforce'
 import { TierLimitError } from '@/lib/server/errors/tier-limit-error'
 import { logger } from '@/lib/server/logger'
+import { safeEmail } from '@/lib/shared/utils/string'
 import type { SpamFilterConfig } from '@/lib/server/domains/settings/settings.spam'
 import type { SpamSignal, SpamSignalHints } from './conversation.spam-signals'
 import { oneShotThreadId } from '@/lib/server/domains/ai/thread-id'
@@ -91,7 +93,7 @@ async function isTrustedInboundSender(senderEmail: string | null): Promise<boole
       await import('@/lib/server/domains/settings/settings.spam')
     const { trustedSenders } = await getSpamFilterConfig()
     if (isTrustedSender(senderEmail, trustedSenders)) {
-      log.info({ sender: senderEmail }, 'spam filing bypassed: trusted sender')
+      log.info({ sender_masked: safeEmail(senderEmail) }, 'spam filing bypassed: trusted sender')
       return true
     }
   } catch (err) {
@@ -121,7 +123,10 @@ export async function classifyInboundAsSpam(input: ClassifyInboundSpamInput): Pr
   }
   if (!spamConfig.aiClassifier) return false
   if (isTrustedSender(input.trustedSenderEmail, spamConfig.trustedSenders)) {
-    log.info({ sender: input.trustedSenderEmail }, 'spam filing bypassed: trusted sender')
+    log.info(
+      { sender_masked: safeEmail(input.trustedSenderEmail) },
+      'spam filing bypassed: trusted sender'
+    )
     return false
   }
 
@@ -159,7 +164,7 @@ export async function classifyInboundAsSpam(input: ClassifyInboundSpamInput): Pr
       ],
       outputSchema: VerdictSchema,
       stream: false,
-      modelOptions: { max_tokens: 100, ...structuredOutputProviderOptions() },
+      modelOptions: { ...outputBudgetOptions(100), ...structuredOutputProviderOptions() },
       middleware: [
         createUsageLoggingMiddleware({
           pipelineStep: 'spam_classification',

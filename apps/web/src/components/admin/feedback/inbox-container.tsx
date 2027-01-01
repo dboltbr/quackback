@@ -1,3 +1,4 @@
+import { useIntl } from 'react-intl'
 import { useCallback, useMemo } from 'react'
 import { useQueryClient, useQueries } from '@tanstack/react-query'
 import { InboxLayout } from '@/components/admin/feedback/inbox-layout'
@@ -32,6 +33,7 @@ export function InboxContainer({
   members,
   currentUser,
 }: InboxContainerProps) {
+  const intl = useIntl()
   const queryClient = useQueryClient()
 
   // URL-based filter state
@@ -131,7 +133,10 @@ export function InboxContainer({
   return (
     <InboxLayout
       hasActiveFilters={hasActiveFilters}
-      headerTitle="Feedback"
+      headerTitle={intl.formatMessage({
+        id: 'admin.feedback.inbox.title',
+        defaultMessage: 'Feedback',
+      })}
       filters={
         <InboxFiltersPanel
           filters={filters}
@@ -167,6 +172,11 @@ export function InboxContainer({
         searchMode={postsData?.pages[0]?.searchMode}
         headerFilters={
           <SavedViewsMenu
+            labels={[
+              ...(filters.board ?? []).map((id) => boards.find((b) => b.id === id)?.name),
+              ...(filters.status ?? []).map((slug) => statuses.find((s) => s.slug === slug)?.name),
+              ...(filters.tags ?? []).map((id) => tags.find((t) => t.id === id)?.name),
+            ].filter((label): label is string => !!label)}
             filters={filters}
             hasActiveFilters={hasActiveFilters}
             onApply={applyView}

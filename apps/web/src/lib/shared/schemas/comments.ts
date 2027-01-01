@@ -19,6 +19,16 @@ export const createCommentSchema = z.object({
   parentId: z.string().optional(),
   statusId: z.string().optional(),
   isPrivate: z.boolean().optional(),
+  /**
+   * With a teammate's status change: false changes the status and posts the
+   * comment but tells no follower. Default true. Ignored without a status.
+   */
+  notifySubscribers: z.boolean().optional(),
+  /** Files to attach, by id. The service enforces the cap and who may attach. */
+  attachments: z
+    .array(z.object({ fileId: z.string() }))
+    .max(50)
+    .optional(),
 })
 export type CreateCommentInput = z.infer<typeof createCommentSchema>
 

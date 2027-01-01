@@ -104,6 +104,8 @@ import {
   resolvePairConversationId,
   resolvePairTicketIdForConversation,
 } from './pair-thread.service'
+import { syncConversationMessageMentions } from '../conversation/sync-conversation-mentions'
+import { extractMentions } from '@/lib/server/domains/posts/extract-mentions'
 import { crossPostTicketNote } from './ticket-conversation-link.service'
 import {
   messageCanMoveFirstResponse,
@@ -235,6 +237,9 @@ interface InsertTicketMessageOpts {
    *  ticket from its confirmation email, so the pair's conversation does not
    *  also email them "replied to your conversation". */
   notifyCustomer?: boolean
+  /** The longest `content` this write stores: the composer's limit unless the
+   *  caller is the reply-by-email path, whose bound is its own. */
+  maxContentLength?: number
 }
 
 /**
@@ -273,7 +278,8 @@ export async function insertTicketMessage(
   const fallbackLabel = richMessageFallbackLabel(safeContentJson)
   const content = validateContent(
     resolveMessageContent(input.content, safeContentJson),
-    attachments.length > 0 || !!fallbackLabel
+    attachments.length > 0 || !!fallbackLabel,
+    opts.maxContentLength
   )
 
   // Validate existence and read the ticket's type and parent before the write.
@@ -407,8 +413,10 @@ async function sendViaPairConversation(
             publicAuthor,
             opts.actor,
             prepared.contentJson,
-            // This module's caller owns the ticket.replied signal for it.
-            { fromTicketThread: true }
+            // This module's caller owns the ticket.replied signal for it. The
+            // conversation send checks the length again, so it takes the same
+            // limit this write was given.
+            { fromTicketThread: true, maxContentLength: opts.maxContentLength }
           )
         ).message
       : (
@@ -606,6 +614,19 @@ export async function addTicketNote(
       actor
     )
   }
+  // @-mentions get the same rows and alerts as a mention in a conversation
+  // note: the note is a conversation_messages row either way. Awaited before
+  // the note-added event, whose watcher notice skips anyone this mentioned.
+  // Never throws, so it cannot fail the note.
+  await syncConversationMessageMentions({
+    conversationMessageId: message.id,
+    ticketId: ticket.id,
+    mentionedIds: extractMentions(message.contentJson),
+    authorPrincipalId: principalId,
+    authorName: message.author?.displayName ?? 'A teammate',
+    content: message.content,
+    contentJson: message.contentJson,
+  })
   void emitTicketNoteAdded(actor, ticket, message)
   return { message }
 }
@@ -657,7 +678,7 @@ export interface AgentTicketMessagePage {
  * (`TicketMessagePage`, bare `ConversationMessageDTO[]`) is also used by the
  * requester portal and the transcript export, neither of which may ever see
  * agent-only reaction/flag data — keeping them as two functions makes that
- * split a type-level guarantee instead of a runtime opt.  Quinn post-
+ * split a type-level guarantee instead of a runtime opt.  Quackback AI post-
  * suggestions and pending-action pointers don't exist on ticket threads yet,
  * hence the empty map.
  */

@@ -62,11 +62,17 @@ import type { TicketStatusCategory } from '@/lib/shared/db-types'
 import type { BlockAnswer, AssistantOutcome } from './condition.evaluator'
 import { resolvePairConversationId } from '@/lib/server/domains/tickets/pair-thread.service'
 import { dispatchWorkflowTrigger, type WorkflowTrigger } from './dispatcher'
-import { interruptWaitingRuns, resumeWorkflowRun } from './workflow.engine'
+import {
+  interruptWaitingRuns,
+  resumeRunWaitingOnRating,
+  resumeWorkflowRun,
+} from './workflow.engine'
 import { logRunEvent } from './workflow-run-events'
 import { findWaitingCustomerFacingRun, readMessageBlockReply } from './dispatcher.guards'
 import { readCursor } from './workflow-wait-queue'
 import { keyActsAsPerson } from '@/lib/server/messages/reply-rule'
+import { statusEventToWorkflowTrigger } from './status-trigger'
+import { dispatchStatusWorkflows } from './status-dispatcher'
 
 /**
  * Placeholder conversationId returned ONLY when eventToWorkflowTrigger is
@@ -170,7 +176,8 @@ export function eventToWorkflowTrigger(
     case 'conversation.status_changed':
     case 'conversation.assigned':
     case 'conversation.priority_changed':
-    case 'conversation.csat_submitted': {
+    case 'conversation.csat_submitted':
+    case 'conversation.csat_changed': {
       return {
         triggerType: event.type,
         conversationId: event.data.conversation.id as ConversationId,
@@ -194,7 +201,7 @@ export function eventToWorkflowTrigger(
       }
     }
     case 'conversation.attribute_changed': {
-      // An AI classification write is service-actored (Quinn), same as
+      // An AI classification write is service-actored (Quackback AI), same as
       // assistant.handed_off below, so this trigger opts out of the
       // automated-actor gate the same way. IMPORTANT: this opt-out is NOT
       // where the re-trigger loop is prevented — a workflow's own
@@ -217,7 +224,7 @@ export function eventToWorkflowTrigger(
       // The assistant's own service principal authors these events, so the
       // dispatcher's automated-actor gate would silently swallow them. That gate
       // exists to stop a workflow's own automated action from re-triggering
-      // workflows; a terminal "Quinn handed off / Quinn resolved" signal is not
+      // workflows; a terminal "Quackback AI handed off / Quackback AI resolved" signal is not
       // that loop, so the trigger opts out explicitly.
       return {
         triggerType: event.type,
@@ -328,7 +335,7 @@ export function eventToWorkflowTrigger(
 
 /**
  * A reply (any HUMAN message — visitor or teammate) or a close ends pending
- * waits on the conversation. A service-authored message (Quinn's own replies,
+ * waits on the conversation. A service-authored message (Quackback AI's own replies,
  * and — Phase C, slice C-1 — a workflow's own send_block post) is explicitly
  * EXCLUDED: it must never count as "someone replied" for THIS purpose.
  *
@@ -455,10 +462,10 @@ async function tryResumeAssistantWait(
   if (cursor.waitKind !== 'assistant') return null
 
   const resumed = await resumeWorkflowRun(run.id, { assistantOutcome: outcome })
-  // Funnel: only 'escalated' (assistant.handed_off — Quinn escalating mid-
+  // Funnel: only 'escalated' (assistant.handed_off — Quackback AI escalating mid-
   // conversation, driven by the customer's own turn) is a CUSTOMER-driven
   // engagement signal. 'resolved' (a close — dispatchWorkflowsForEvent's
-  // isClose branch) ends the wait via Quinn or an agent resolving the
+  // isClose branch) ends the wait via Quackback AI or an agent resolving the
   // conversation, not the customer answering anything, so it does not count
   // toward the funnel. A teammate message never reaches this function at
   // all (it interrupts instead, see isInterruptingEvent) so there is no
@@ -467,6 +474,24 @@ async function tryResumeAssistantWait(
     await logRunEvent(resumed.id, resumed.workflowId, resumed.subjectPrincipalId, 'block_engaged')
   }
   return { runId: run.id, resumed }
+}
+
+/** Resume the csat step waiting on this conversation's rating, if any. */
+async function tryResumeRatingWait(
+  conversationId: ConversationId,
+  data: { rating: number; comment: string | null; submittedAt: string }
+): Promise<WorkflowRun | null> {
+  const submittedAt = new Date(data.submittedAt)
+  if (Number.isNaN(submittedAt.getTime())) return null
+  const resumed = await resumeRunWaitingOnRating(conversationId, {
+    rating: data.rating,
+    comment: data.comment,
+    submittedAt,
+  })
+  if (resumed) {
+    await logRunEvent(resumed.id, resumed.workflowId, resumed.subjectPrincipalId, 'block_engaged')
+  }
+  return resumed
 }
 
 /** True only when a resumed run is still occupying the customer-facing slot
@@ -523,7 +548,7 @@ async function asTeammateWhenPersonalKey(event: EventData): Promise<EventData> {
  *    uses, so it doesn't undo the resume it just did.
  *  - (slice C-6) `assistant.handed_off` resumes a parked let_assistant_answer
  *    wait down its escalated edge; a close resumes one down its default edge
- *    INSTEAD of interrupting it (Quinn resolved the conversation — the
+ *    INSTEAD of interrupting it (Quackback AI resolved the conversation — the
  *    classic resolved-then-follow-up pattern) — but a close still interrupts
  *    every OTHER waiting run on the conversation exactly as before, via the
  *    excludeRunId carve-out (see interruptWaitingRuns's doc).
@@ -532,11 +557,18 @@ async function asTeammateWhenPersonalKey(event: EventData): Promise<EventData> {
  * message, a close with nothing parked at an assistant-wait) falls through to
  * the interrupt path unchanged — except that a VISITOR message never
  * interrupts a parked assistant-wait either way (excludeWaitKind: 'assistant'
- * below): a multi-turn conversation with Quinn is normal, so only a teammate
+ * below): a multi-turn conversation with Quackback AI is normal, so only a teammate
  * message or the two resume triggers above can ever end one. Either way,
  * other triggers for this same event still dispatch afterward.
  */
 export async function dispatchWorkflowsForEvent(received: EventData): Promise<void> {
+  // The status subject: keyed to a monitor or an incident, never a
+  // conversation, so it never reaches the conversation dispatch below.
+  const statusTrigger = statusEventToWorkflowTrigger(received)
+  if (statusTrigger) {
+    await dispatchStatusWorkflows(statusTrigger)
+    return
+  }
   const event = await asTeammateWhenPersonalKey(received)
   // The unresponsive pair routes to a single pre-selected workflow — see
   // dispatchWorkflowTrigger's `targetWorkflowId` doc — instead of the generic
@@ -601,6 +633,13 @@ export async function dispatchWorkflowsForEvent(received: EventData): Promise<vo
     !inputResume && assistantOutcome
       ? await tryResumeAssistantWait(trigger.conversationId, assistantOutcome)
       : null
+  // A rating, however it arrived, answers a csat step waiting for it: one
+  // that left this close's ask to the closing message, or one whose own
+  // rating email's link was used instead of its in-thread block.
+  const ratingResume =
+    event.type === 'conversation.csat_submitted'
+      ? await tryResumeRatingWait(trigger.conversationId, event.data)
+      : null
 
   // Advisory hint for dispatchWorkflowTrigger's own active-customer-facing-run
   // probe (see DispatchWorkflowTriggerOpts): this same call already learned
@@ -627,6 +666,8 @@ export async function dispatchWorkflowsForEvent(received: EventData): Promise<vo
     if (isRunStillActive(inputResume.resumed)) activeCustomerFacingRunHint = true
   } else if (assistantResume) {
     if (isRunStillActive(assistantResume.resumed)) activeCustomerFacingRunHint = true
+  } else if (ratingResume) {
+    if (isRunStillActive(ratingResume)) activeCustomerFacingRunHint = true
   }
   // Only pass opts when there's an actual hint to give — an event that hit
   // none of the branches above (e.g. assistant.handed_off with nothing

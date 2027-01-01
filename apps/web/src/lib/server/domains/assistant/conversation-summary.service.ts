@@ -1,5 +1,5 @@
 /**
- * Conversation summary service (Quinn P2-A.4: past-conversation grounding).
+ * Conversation summary service (Quackback AI P2-A.4: past-conversation grounding).
  *
  * Generates a short AI summary of a conversation's customer-visible
  * transcript when it closes, so a later conversation with the SAME customer
@@ -33,6 +33,7 @@ import {
   isAiClientConfigured,
   structuredOutputProviderOptions,
 } from '@/lib/server/domains/ai/config'
+import { outputBudgetOptions } from '@/lib/server/domains/ai/output-budget'
 import { abortControllerFor } from '@/lib/server/domains/ai/abort'
 import { createUsageLoggingMiddleware } from '@/lib/server/domains/ai/usage-middleware'
 import { getChatModel, getEmbeddingModel } from '@/lib/server/domains/ai/models'
@@ -151,7 +152,7 @@ export async function summarizeConversationOnClose(
       outputSchema: ConversationSummarySchema,
       stream: false,
       abortController: abortControllerFor(opts.signal),
-      modelOptions: { max_tokens: 400, ...structuredOutputProviderOptions() },
+      modelOptions: { ...outputBudgetOptions(400), ...structuredOutputProviderOptions() },
       middleware: [
         createUsageLoggingMiddleware({
           pipelineStep: 'conversation_summary',

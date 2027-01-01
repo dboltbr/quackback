@@ -1,5 +1,5 @@
 {
-  "workspaceVersion": "0.16.1",
+  "workspaceVersion": "0.18.0",
   "ai": {
     "keys": [
       {
@@ -99,6 +99,18 @@
         "sensitive": false
       },
       {
+        "key": "AI_POST_TRANSLATION_MODEL",
+        "kind": "model",
+        "group": "models",
+        "sensitive": false
+      },
+      {
+        "key": "AI_WORKFLOW_TRANSLATION_MODEL",
+        "kind": "model",
+        "group": "models",
+        "sensitive": false
+      },
+      {
         "key": "AI_REQUIRE_PARAMETERS",
         "kind": "tristate",
         "group": "advanced",
@@ -112,6 +124,12 @@
       },
       {
         "key": "AI_REASONING_EFFORT",
+        "kind": "text",
+        "group": "connection",
+        "sensitive": false
+      },
+      {
+        "key": "AI_MAX_TOKENS_PARAM",
         "kind": "text",
         "group": "connection",
         "sensitive": false

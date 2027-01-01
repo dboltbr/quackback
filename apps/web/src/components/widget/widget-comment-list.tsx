@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   ArrowUturnLeftIcon,
@@ -13,8 +13,13 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { TimeAgo } from '@/components/ui/time-ago'
 import { REACTION_EMOJIS } from '@/lib/shared/db-types'
 import { ReactionChip } from '@/components/shared/reaction-chip'
-import { widgetAddReactionFn, widgetRemoveReactionFn } from '@/lib/server/functions/widget/comments'
+import {
+  widgetAddReactionFn,
+  widgetGetCommentAttachmentLinksFn,
+  widgetRemoveReactionFn,
+} from '@/lib/server/functions/widget/comments'
 import { getWidgetAuthHeaders } from '@/lib/client/widget-auth'
+import { throwIfPortalAccessRefusal } from '@/lib/shared/widget/portal-access-refusal'
 import { widgetQueryKeys } from '@/lib/client/hooks/use-widget-vote'
 import { useWidgetAuth } from './widget-auth-provider'
 import { cn } from '@/lib/shared/utils'
@@ -24,6 +29,13 @@ import { COMMENT_EDITOR_FEATURES } from '@/components/public/comment-editor-feat
 import type { PublicCommentView } from '@/lib/client/queries/portal-detail'
 import type { CommentReactionCount } from '@/lib/shared'
 import type { TiptapContent } from '@/lib/shared/db-types'
+
+// The file cards load only for a comment that has files.
+const PostAttachments = lazy(() =>
+  import('@/components/shared/files/post-attachments').then((m) => ({
+    default: m.PostAttachments,
+  }))
+)
 
 const MAX_WIDGET_DEPTH = 2
 
@@ -145,10 +157,12 @@ function WidgetCommentItem({
       // Bearer and requireAuth() rejects it silently (GH #464).
       const versionBefore = getSessionVersion()
       await ensureSessionThen(async () => {
-        const result = await fn({
-          data: { commentId: comment.id, emoji },
-          headers: getWidgetAuthHeaders(),
-        })
+        const result = throwIfPortalAccessRefusal(
+          await fn({
+            data: { commentId: comment.id, emoji },
+            headers: getWidgetAuthHeaders(),
+          })
+        )
         setReactions(result.reactions)
       })
       // Minting re-keyed the post-detail query, and that refetch raced this
@@ -216,7 +230,7 @@ function WidgetCommentItem({
                 className="h-5 w-5 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
               >
                 {isCollapsed ? (
-                  <ChevronRightIcon className="h-3.5 w-3.5" />
+                  <ChevronRightIcon className="rtl:-scale-x-100 h-3.5 w-3.5" />
                 ) : (
                   <ChevronDownIcon className="h-3.5 w-3.5" />
                 )}
@@ -294,8 +308,24 @@ function WidgetCommentItem({
         <CommentContent
           content={comment.content}
           contentJson={comment.contentJson ?? null}
-          className="text-xs text-foreground/90 mt-1 ms-7 leading-relaxed"
+          className="written text-xs text-foreground/90 mt-1 ms-7 leading-relaxed"
         />
+        {comment.attachments?.length ? (
+          <Suspense fallback={null}>
+            <PostAttachments
+              attachments={comment.attachments}
+              loadLinks={() =>
+                widgetGetCommentAttachmentLinksFn({
+                  data: { commentId: comment.id },
+                  headers: getWidgetAuthHeaders(),
+                })
+              }
+              drawFromLinks
+              compact
+              className="mt-1.5 ms-7"
+            />
+          </Suspense>
+        ) : null}
 
         {/* Actions row: collapse, reactions, emoji picker, reply */}
         <div className="flex items-center gap-1 mt-1.5 ms-7">
@@ -307,7 +337,7 @@ function WidgetCommentItem({
               className="h-5 w-5 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
             >
               {isCollapsed ? (
-                <ChevronRightIcon className="h-3.5 w-3.5" />
+                <ChevronRightIcon className="rtl:-scale-x-100 h-3.5 w-3.5" />
               ) : (
                 <ChevronDownIcon className="h-3.5 w-3.5" />
               )}
@@ -389,6 +419,7 @@ function WidgetCommentItem({
                 <RichTextEditor
                   key={replyResetKey}
                   value={replyText}
+                  className="typed-field"
                   borderless
                   minHeight="44px"
                   features={COMMENT_EDITOR_FEATURES}

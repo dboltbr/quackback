@@ -1,9 +1,9 @@
 /**
- * Ticket resolution-summary service (Quinn Phase 4: ticket grounding).
+ * Ticket resolution-summary service (Quackback AI Phase 4: ticket grounding).
  *
  * The ticket sibling of `summarizeConversationOnClose`
  * (conversation-summary.service.ts): generates a short AI summary of a
- * ticket's customer-visible thread when it closes, so Quinn's copilot can
+ * ticket's customer-visible thread when it closes, so Copilot can
  * later ground on how similar tickets were resolved (see
  * `tickets-retrieval.ts`). Same shape as the conversation on-close path —
  * config-gated no-op, a schema-validated `chat({ stream: false })` structured
@@ -39,6 +39,7 @@ import {
   isAiClientConfigured,
   structuredOutputProviderOptions,
 } from '@/lib/server/domains/ai/config'
+import { outputBudgetOptions } from '@/lib/server/domains/ai/output-budget'
 import { abortControllerFor } from '@/lib/server/domains/ai/abort'
 import { createUsageLoggingMiddleware } from '@/lib/server/domains/ai/usage-middleware'
 import { getChatModel, getEmbeddingModel } from '@/lib/server/domains/ai/models'
@@ -137,7 +138,7 @@ export async function summarizeTicketOnClose(
       outputSchema: TicketSummarySchema,
       stream: false,
       abortController: abortControllerFor(opts.signal),
-      modelOptions: { max_tokens: 400, ...structuredOutputProviderOptions() },
+      modelOptions: { ...outputBudgetOptions(400), ...structuredOutputProviderOptions() },
       middleware: [
         createUsageLoggingMiddleware({
           pipelineStep: 'ticket_summary',

@@ -8,8 +8,9 @@
  * onward. The controls that used to be asserted through the dialog live in
  * `provider-detail-page.test.tsx`.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { renderInEnglish } from '@/test/english-intl'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { screen, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { IdentityProviderId } from '@quackback/ids'
 import type { IdentityProvider } from '@/lib/server/domains/settings/identity-providers.service'
@@ -196,7 +197,7 @@ const ssoOnly = {
 function renderSection(methods = withPassword) {
   const qc = new QueryClient()
   qc.setQueryData(['settings', 'identityProviders'], [buttonProvider, routedProvider])
-  return render(
+  return renderInEnglish(
     <QueryClientProvider client={qc}>
       <IdentityProvidersSection tierEnabled methods={methods} />
     </QueryClientProvider>
@@ -238,7 +239,7 @@ describe('plan gate', () => {
     const qc = new QueryClient()
     // No provider set up yet (the only one is switched off): the plain offer.
     qc.setQueryData(['settings', 'identityProviders'], [buttonProvider])
-    render(
+    renderInEnglish(
       <QueryClientProvider client={qc}>
         <IdentityProvidersSection tierEnabled={false} methods={withPassword} />
       </QueryClientProvider>
@@ -250,7 +251,7 @@ describe('plan gate', () => {
   function renderWithoutTier() {
     const qc = new QueryClient()
     qc.setQueryData(['settings', 'identityProviders'], [buttonProvider, routedProvider])
-    return render(
+    return renderInEnglish(
       <QueryClientProvider client={qc}>
         <IdentityProvidersSection tierEnabled={false} methods={withPassword} />
       </QueryClientProvider>
@@ -352,7 +353,7 @@ describe('last-method guard depends on the SSO tier', () => {
   it('lets a provider be switched off while the tier is off and another way in remains', async () => {
     const qc = new QueryClient()
     qc.setQueryData(['settings', 'identityProviders'], [buttonProvider, routedProvider])
-    render(
+    renderInEnglish(
       <QueryClientProvider client={qc}>
         <IdentityProvidersSection tierEnabled={false} methods={withPassword} />
       </QueryClientProvider>
@@ -372,7 +373,7 @@ describe('last-method guard depends on the SSO tier', () => {
     // are offered at all, so switching it off would leave no way in.
     const qc = new QueryClient()
     qc.setQueryData(['settings', 'identityProviders'], [buttonProvider, routedProvider])
-    render(
+    renderInEnglish(
       <QueryClientProvider client={qc}>
         <IdentityProvidersSection tierEnabled={false} methods={ssoOnly} />
       </QueryClientProvider>
@@ -392,7 +393,7 @@ describe('empty list', () => {
   it('shows the shared empty state with a New provider action', () => {
     const qc = new QueryClient()
     qc.setQueryData(['settings', 'identityProviders'], [])
-    render(
+    renderInEnglish(
       <QueryClientProvider client={qc}>
         <IdentityProvidersSection tierEnabled methods={withPassword} />
       </QueryClientProvider>
@@ -414,7 +415,7 @@ describe('set up but paused on the plan', () => {
     const qc = new QueryClient()
     qc.setQueryData(['settings', 'identityProviders'], providers)
     qc.setQueryData(['billing', 'upgrade-context'], upgradeContext)
-    return render(
+    return renderInEnglish(
       <QueryClientProvider client={qc}>
         <IdentityProvidersSection tierEnabled={tierEnabled} methods={withPassword} />
       </QueryClientProvider>
@@ -483,6 +484,13 @@ describe('set up but paused on the plan', () => {
 })
 
 describe('set up, and still working until the plan limits deadline', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: new Date('2026-11-10T12:00:00.000Z'), toFake: ['Date'] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   const grace = (canManageBilling: boolean) => ({
     enabled: true,
     phase: 'grace',
@@ -498,7 +506,7 @@ describe('set up, and still working until the plan limits deadline', () => {
     qc.setQueryData(['settings', 'identityProviders'], [buttonProvider, routedProvider])
     qc.setQueryData(['billing', 'upgrade-context'], { currentPlanName: 'Free' })
     qc.setQueryData(['plan-limits', 'feature-notice'], grace(canManageBilling))
-    return render(
+    return renderInEnglish(
       <QueryClientProvider client={qc}>
         <IdentityProvidersSection tierEnabled={false} ssoLive methods={withPassword} />
       </QueryClientProvider>
@@ -534,7 +542,7 @@ describe('set up, and still working until the plan limits deadline', () => {
     const qc = new QueryClient()
     qc.setQueryData(['settings', 'identityProviders'], [buttonProvider, routedProvider])
     qc.setQueryData(['billing', 'upgrade-context'], { currentPlanName: 'Free' })
-    render(
+    renderInEnglish(
       <QueryClientProvider client={qc}>
         <IdentityProvidersSection tierEnabled={false} ssoLive={false} methods={withPassword} />
       </QueryClientProvider>

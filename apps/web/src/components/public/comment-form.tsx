@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Suspense, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { FormattedMessage, useIntl } from 'react-intl'
 import { useQueryClient, type UseMutationResult } from '@tanstack/react-query'
 import { commentSchema } from '@/lib/shared/schemas/comments'
@@ -13,7 +13,14 @@ import { removeViewerScopedPortalQueries } from '@/lib/client/queries/portal'
 import { useRouter } from '@tanstack/react-router'
 import { useAuthBroadcast } from '@/lib/client/hooks/use-auth-broadcast'
 import { cn } from '@/lib/shared/utils'
-import { DeferredRichTextEditor } from '@/components/ui/lazy-rich-text-editor'
+import {
+  DeferredRichTextEditor,
+  AttachFilesButton,
+  AttachFilesField,
+  LazyAgentOwnerAttachmentsField,
+  LazyPortalOwnerAttachmentsField,
+  useAttachFiles,
+} from '@/components/ui/lazy-rich-text-editor'
 import type { EditorDocument } from '@/components/ui/rich-text-editor'
 import { COMMENT_EDITOR_FEATURES } from './comment-editor-features'
 import type { TiptapContent } from '@/lib/shared/db-types'
@@ -21,6 +28,11 @@ import type { PostId, PostCommentId } from '@quackback/ids'
 import { useSessionContext } from '@/lib/client/hooks/use-root-context'
 import { shownName } from '@/lib/shared/greeting-name'
 import { errorText } from '@/lib/client/error-text'
+import { lazyOptional } from '@/lib/client/lazy-with-preload'
+import { attachmentRefusalCodeOf } from '@/lib/shared/files/attachment-refusal'
+
+// "Notify N followers", loaded once a teammate picks a status.
+const CommentFormNotify = lazyOptional(() => import('./comment-form-notify'), 'CommentFormNotify')
 
 // The refusal a blocked person gets (person-blocked.ts), matched by its code.
 // Kept local so this file loads no extra module.
@@ -104,8 +116,21 @@ export type CreateCommentMutation = UseMutationResult<
     principalId?: string | null
     statusId?: string | null
     isPrivate?: boolean
+    /** With a status change: false tells no follower. */
+    notifySubscribers?: boolean
+    /** Files to attach, by id. */
+    attachments?: Array<{ fileId: string }>
   }
 >
+
+/**
+ * Where a signed-in commenter's files upload: the admin app's team endpoint,
+ * or the portal's. Absent: no attaching.
+ */
+export type AttachFrom = 'agent' | 'portal'
+
+export const attachFieldFor = (from: AttachFrom) =>
+  from === 'agent' ? LazyAgentOwnerAttachmentsField : LazyPortalOwnerAttachmentsField
 
 interface CommentFormProps {
   postId: PostId
@@ -125,6 +150,8 @@ interface CommentFormProps {
   defaultPrivate?: boolean
   /** When set, the comment editor exposes image insert (toolbar, slash, paste, drop). */
   onImageUpload?: (file: File) => Promise<string>
+  /** When set, a signed-in commenter may attach files. */
+  attachFrom?: AttachFrom
 }
 
 export function CommentForm({
@@ -139,13 +166,20 @@ export function CommentForm({
   isTeamMember,
   defaultPrivate,
   onImageUpload,
+  attachFrom,
 }: CommentFormProps) {
   const intl = useIntl()
   const router = useRouter()
   const queryClient = useQueryClient()
   const session = useSessionContext()
   const [error, setError] = useState<string | null>(null)
-  const [selectedStatusId, setSelectedStatusId] = useState<string | null>(null)
+  const [selectedStatusId, setSelectedStatusIdState] = useState<string | null>(null)
+  // "Notify N followers", ticked again whenever a status is picked.
+  const [notify, setNotify] = useState(true)
+  function setSelectedStatusId(next: string | null) {
+    setSelectedStatusIdState(next)
+    setNotify(true)
+  }
   const [statusPopoverOpen, setStatusPopoverOpen] = useState(false)
   const [isPrivate, setIsPrivate] = useState(defaultPrivate ?? false)
 
@@ -188,7 +222,10 @@ export function CommentForm({
     }
   }
 
+  const attach = useAttachFiles()
+
   function submit() {
+    if (attach.holdSubmit) return
     submittedRef.current = true
     const markdown = editorDocumentRef.current?.markdown() ?? ''
     const problem = contentProblem(markdown)
@@ -263,9 +300,12 @@ export function CommentForm({
         principalId: effectiveUser?.principalId || null,
         statusId: selectedStatusId,
         isPrivate: isPrivate,
+        ...(selectedStatusId ? { notifySubscribers: notify } : {}),
+        ...(attach.attachments?.length ? { attachments: attach.attachments } : {}),
       },
       {
         onSuccess: () => {
+          attach.reset()
           setContent('')
           setContentError(null)
           editorDocumentRef.current = null
@@ -275,6 +315,9 @@ export function CommentForm({
           onSuccess?.()
         },
         onError: (err) => {
+          const refusal = attachmentRefusalCodeOf(err)
+          attach.setRefusal(refusal)
+          if (refusal) return
           setError(
             isBlockedRefusal(err)
               ? intl.formatMessage({
@@ -299,6 +342,8 @@ export function CommentForm({
   // Only show sign-in prompt if the parent explicitly didn't render a form (this code
   // path is reached only for edge cases — normally CommentThread handles the locked state).
   const isAnonymousCommenter = !effectiveUser || session?.user?.principalType === 'anonymous'
+  // Only a signed-in commenter attaches files.
+  const AttachField = attachFrom && !isAnonymousCommenter ? attachFieldFor(attachFrom) : null
 
   // Team member composer: unified card with toolbar
   if (showStatusSelector) {
@@ -321,6 +366,7 @@ export function CommentForm({
             <DeferredRichTextEditor
               editorKey={editorResetKey}
               value={content}
+              className="typed-field"
               borderless
               toolbarPosition="bottom"
               minHeight="72px"
@@ -335,6 +381,10 @@ export function CommentForm({
               onDocumentChange={recordEditorChange}
             />
           </CommentField>
+
+          {AttachField && (
+            <AttachFilesField control={attach} Field={AttachField} className="px-3 pb-2" />
+          )}
 
           {error && <p className="text-sm text-destructive px-3 pb-1">{error}</p>}
 
@@ -385,7 +435,7 @@ export function CommentForm({
                         className="size-1.5 rounded-full shrink-0"
                         style={{ backgroundColor: currentStatus?.color ?? '#94a3b8' }}
                       />
-                      <span>
+                      <span dir="auto">
                         {currentStatus?.name ??
                           intl.formatMessage({
                             id: 'portal.commentForm.noStatus',
@@ -424,7 +474,9 @@ export function CommentForm({
                         className="size-2 rounded-full shrink-0"
                         style={{ backgroundColor: status.color }}
                       />
-                      <span className="flex-1 text-start">{status.name}</span>
+                      <span dir="auto" className="flex-1 text-start">
+                        {status.name}
+                      </span>
                       {isCurrent && !isSelected && (
                         <span className="text-muted-foreground text-xs">
                           <FormattedMessage
@@ -458,6 +510,13 @@ export function CommentForm({
               </PopoverContent>
             </Popover>
 
+            {/* Notify followers of the status change: one email, with the comment */}
+            {selectedStatus && (
+              <Suspense fallback={null}>
+                <CommentFormNotify postId={postId} checked={notify} onCheckedChange={setNotify} />
+              </Suspense>
+            )}
+
             {/* Private toggle */}
             <TooltipProvider>
               <Tooltip>
@@ -485,6 +544,10 @@ export function CommentForm({
               </Tooltip>
             </TooltipProvider>
 
+            {AttachField && (
+              <AttachFilesButton control={attach} disabled={isSubmitting} className="size-7" />
+            )}
+
             {/* Submit */}
             {onCancel && (
               <Button
@@ -504,7 +567,7 @@ export function CommentForm({
             <Button
               type="button"
               size="sm"
-              disabled={isSubmitting}
+              disabled={isSubmitting || attach.holdSubmit}
               className="h-7 text-xs"
               onClick={submit}
             >
@@ -545,6 +608,7 @@ export function CommentForm({
         <DeferredRichTextEditor
           editorKey={editorResetKey}
           value={content}
+          className="typed-field"
           minHeight="80px"
           disabled={isSubmitting}
           features={COMMENT_EDITOR_FEATURES}
@@ -557,6 +621,8 @@ export function CommentForm({
           onDocumentChange={recordEditorChange}
         />
       </CommentField>
+
+      {AttachField && <AttachFilesField control={attach} Field={AttachField} />}
 
       {error && <p className="text-sm text-destructive">{error}</p>}
 
@@ -603,6 +669,7 @@ export function CommentForm({
             </>
           )}
         </p>
+        {AttachField && <AttachFilesButton control={attach} disabled={isSubmitting} />}
         {onCancel && (
           <Button
             type="button"
@@ -643,7 +710,12 @@ export function CommentForm({
             </Tooltip>
           </TooltipProvider>
         )}
-        <Button type="button" size="sm" disabled={isSubmitting} onClick={submit}>
+        <Button
+          type="button"
+          size="sm"
+          disabled={isSubmitting || attach.holdSubmit}
+          onClick={submit}
+        >
           {isSubmitting
             ? intl.formatMessage({
                 id: 'portal.commentForm.submitting',

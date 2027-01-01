@@ -41,6 +41,7 @@ services:
       EMAIL_SMTP_PORT: '1025'
       QUACKBACK_ROLE: all
       SECRET_KEY: disposable-smoke-key-for-local-isolated-test-only
+      SEED_ALLOW_PRODUCTION: 'true'
       SEED_DATABASE: 'true'
 YAML
 

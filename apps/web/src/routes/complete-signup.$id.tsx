@@ -1,4 +1,5 @@
 import { nameInitial } from '@/lib/shared/utils/initial'
+import { QuackbackPageMark } from '@/components/auth/quackback-page-mark'
 import { createFileRoute, isRedirect } from '@tanstack/react-router'
 import { useState } from 'react'
 import { ArrowPathIcon } from '@heroicons/react/24/solid'
@@ -24,16 +25,14 @@ const ERROR_MESSAGES: Record<string, string> = {
   failed_to_create_session: "We couldn't sign you in. Please try again.",
 }
 
+/** Shown when the accept is refused because the session's email is not verified. */
+const EMAIL_NOT_VERIFIED_MESSAGE =
+  'Open the link in your invitation email to accept this invitation. It confirms your email address.'
+
 export interface InviteBranding {
   workspaceName: string
   logoUrl: string | null
   inviterName: string | null
-}
-
-const DEFAULT_BRANDING: InviteBranding = {
-  workspaceName: 'Quackback',
-  logoUrl: null,
-  inviterName: null,
 }
 
 export const Route = createFileRoute('/complete-signup/$id')({
@@ -44,7 +43,11 @@ export const Route = createFileRoute('/complete-signup/$id')({
     const { id } = params
     const { session } = context
 
-    const branding = await getInviteBrandingFn({ data: id }).catch(() => DEFAULT_BRANDING)
+    const branding = await getInviteBrandingFn({ data: id }).catch((): InviteBranding => ({
+      workspaceName: context.settings?.name ?? 'Quackback',
+      logoUrl: null,
+      inviterName: null,
+    }))
 
     if (!session?.user) {
       return { state: 'not-authenticated' as const, branding }
@@ -121,10 +124,7 @@ function PageShell({ children }: { children: React.ReactNode }) {
         }}
       />
       <div className="relative w-full max-w-md py-12">
-        <div className="mb-8 flex items-center justify-center gap-2">
-          <img src="/logo.png" alt="" className="h-6 w-6 rounded" />
-          <span className="text-sm font-medium text-muted-foreground">Quackback</span>
-        </div>
+        <QuackbackPageMark />
         {children}
       </div>
     </div>
@@ -229,7 +229,12 @@ function WelcomeContent({
     setIsLoading(true)
 
     try {
-      await acceptInvitationFn({ data: { invitationId: id, name: trimmedName } })
+      const accepted = await acceptInvitationFn({ data: { invitationId: id, name: trimmedName } })
+      if (!accepted.ok) {
+        setError(EMAIL_NOT_VERIFIED_MESSAGE)
+        setIsLoading(false)
+        return
+      }
 
       if (!skipPassword && password.length >= 8) {
         await setPasswordFn({ data: { newPassword: password } }).catch(() => {})

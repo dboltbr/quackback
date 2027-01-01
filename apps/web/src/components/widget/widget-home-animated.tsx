@@ -3,6 +3,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   memo,
   useRef,
@@ -21,7 +22,7 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
 } from '@heroicons/react/24/outline'
-import { m, AnimatePresence } from 'framer-motion'
+import { EASE, FadeInOnMount, HeightPresence, usePresence } from './widget-presence'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useIntl, FormattedMessage } from 'react-intl'
 import { widgetListPublicPostsFn } from '@/lib/server/functions/widget/posts'
@@ -41,6 +42,10 @@ import type { PostId } from '@quackback/ids'
 import {
   LazyRichTextEditor,
   RichTextEditorPlaceholder,
+  AttachFilesButton,
+  AttachFilesField,
+  lazyTray,
+  useAttachFiles,
 } from '@/components/ui/lazy-rich-text-editor'
 import { useWidgetMediaUpload, WidgetSessionError } from './use-widget-image-upload'
 import { lazyWithPreload } from '@/lib/client/lazy-with-preload'
@@ -57,7 +62,11 @@ import {
 } from './widget-compose'
 import { shownName } from '@/lib/shared/greeting-name'
 import type { BoardCustomField } from '@/lib/shared/db-types'
+import { Written } from '@/components/shared/written'
 import { useBoardFieldAnswers, WidgetBoardFields } from './widget-board-fields'
+import { useListedPostTitle } from '@/lib/client/hooks/use-post-translations'
+import { usePostTranslationOn } from '@/lib/client/hooks/use-root-context'
+import { contentLangProps } from '@/lib/shared/i18n'
 
 interface WidgetPost {
   id: string
@@ -117,6 +126,12 @@ export interface WidgetHomeProps {
   confirmedBoardSlugs?: string[] | null
   /** Programmatic `open({ view: 'new-post' })` — expand and prefill. */
   composeRequest?: WidgetComposeRequest | null
+  /**
+   * Programmatic `open({ view: 'feedback' })`: a nonce from the same counter
+   * as `composeRequest.nonce`. A new value collapses the composer so the panel
+   * lands on the list, unless a later compose request supersedes it.
+   */
+  collapseRequest?: number
   onPostSelect?: (postId: string) => void
   onPostCreated?: (post: {
     id: string
@@ -133,6 +148,12 @@ interface SearchResult {
   posts: WidgetPost[]
 }
 
+// The file tray loads once an identified visitor picks a file.
+const LazyWidgetOwnerAttachmentsField = lazyTray(
+  () => import('./widget-owner-attachments-field'),
+  'WidgetOwnerAttachmentsField'
+)
+
 // The server's refusal for a read-only board, matched by its message. Kept
 // local so this file shares no module with the lazy chunks.
 const isReadOnlyRefusal = (err: unknown): boolean =>
@@ -144,6 +165,10 @@ const isBlockedRefusal = (err: unknown): boolean =>
 // (CUSTOM_FIELDS_INVALID in post-custom-fields.ts), matched by its code.
 const isFieldsRefusal = (err: unknown): boolean =>
   err instanceof Error && (err as { code?: unknown }).code === 'CUSTOM_FIELDS_INVALID'
+// A private portal's refusal of a visitor it does not let in
+// (portal-access-refusal.ts), matched by its code.
+const isPortalAccessRefusal = (err: unknown): boolean =>
+  err instanceof Error && (err as { code?: unknown }).code === 'PORTAL_ACCESS_REQUIRED'
 
 const SIMILAR_SEARCH_CACHE_LIMIT = 40
 /** Shorter titles match too much to be similar to anything, as in the portal composer. */
@@ -188,6 +213,7 @@ const WidgetPostRow = memo(
     ensureSessionThen,
     onAuthRequired,
     onSelect,
+    translate = false,
   }: {
     post: WidgetPost
     statusMap: Map<string, StatusInfo>
@@ -201,8 +227,20 @@ const WidgetPostRow = memo(
     ensureSessionThen: (callback: () => void | Promise<void>) => Promise<void>
     onAuthRequired?: () => void
     onSelect?: () => void
+    /**
+     * Show the title in the widget's language when the workspace translates
+     * feedback posts: the feedback lists, not the composer's similar ideas.
+     */
+    translate?: boolean
   }) {
+    const intl = useIntl()
     const status = post.statusId ? (statusMap.get(post.statusId) ?? null) : null
+    const listed = useListedPostTitle(
+      'widget',
+      post.id,
+      post.title,
+      usePostTranslationOn() && translate
+    )
     return (
       // Two sibling controls, never nested: a button-role ancestor would make
       // the vote button presentational to assistive tech. The open button's
@@ -251,13 +289,13 @@ const WidgetPostRow = memo(
                   className="size-1.5 rounded-full shrink-0"
                   style={{ backgroundColor: status.color }}
                 />
-                {status.name}
+                <span>{status.name}</span>
               </span>
             )}
             {showBoard && post.board && (
               <span className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground/60">
                 <Squares2X2Icon className="h-2.5 w-2.5 text-muted-foreground/40" />
-                {post.board.name}
+                <span>{post.board.name}</span>
               </span>
             )}
             {post.commentCount > 0 && (
@@ -276,8 +314,9 @@ const WidgetPostRow = memo(
           </div>
           <p
             className={`font-medium text-foreground line-clamp-1 ${compact ? 'text-xs' : 'text-sm'}`}
+            {...(listed.translated ? contentLangProps(intl.locale) : {})}
           >
-            {post.title}
+            {listed.title}
           </p>
         </button>
       </div>
@@ -288,6 +327,7 @@ const WidgetPostRow = memo(
     prev.statusMap === next.statusMap &&
     prev.showBoard === next.showBoard &&
     prev.compact === next.compact &&
+    prev.translate === next.translate &&
     prev.canVote === next.canVote &&
     prev.votingClosed === next.votingClosed &&
     prev.noAccessReason === next.noAccessReason
@@ -374,7 +414,7 @@ function TitleInput({
   const intl = useIntl()
   const value = useStoreValue(title)
   return (
-    <m.input
+    <input
       ref={inputRef}
       type="text"
       placeholder={intl.formatMessage({
@@ -391,13 +431,12 @@ function TitleInput({
         onType(e.target.value)
       }}
       onFocus={onFocus}
-      className="flex-1 bg-transparent border-0 outline-none text-foreground placeholder:text-muted-foreground/50 placeholder:font-normal caret-primary-ink"
-      initial={false}
-      animate={{
+      dir="auto"
+      className="typed-field flex-1 bg-transparent border-0 outline-none text-foreground placeholder:text-muted-foreground/50 placeholder:font-normal caret-primary-ink transition-[font-size,font-weight] duration-200 ease-[cubic-bezier(0.42,0,0.58,1)]"
+      style={{
         fontSize: expanded ? '1rem' : '0.875rem',
         fontWeight: expanded ? 600 : 400,
       }}
-      transition={{ duration: 0.2 }}
     />
   )
 }
@@ -479,40 +518,34 @@ function SimilarIdeas({
   }, [value, sessionVersion])
 
   return (
-    <AnimatePresence>
-      {!isSimilarSearching && similarPostResults && similarPostResults.posts.length > 0 && (
-        <m.div
-          initial={{ opacity: 0, height: 0 }}
-          animate={{ opacity: 1, height: 'auto' }}
-          exit={{ opacity: 0, height: 0 }}
-          transition={{ duration: 0.15, ease: 'easeOut' }}
-          className="overflow-hidden"
-        >
-          <div className="px-3 pb-2">
-            <p className="text-[11px] font-medium text-muted-foreground/60 flex items-center gap-1 mb-1.5">
-              <LightBulbIcon className="w-3 h-3" />
-              <FormattedMessage id="widget.home.similar.heading" defaultMessage="Similar posts" />
-            </p>
-            <div className="space-y-0.5">
-              {similarPostResults.posts.slice(0, 3).map((post) => (
-                <WidgetPostRow
-                  key={post.id}
-                  post={post}
-                  statusMap={statusMap}
-                  compact
-                  canVote={rowCanVote(post.board?.id)}
-                  votingClosed={rowClosed(post.board?.id)}
-                  ensureSessionThen={ensureSessionThen}
-                  noAccessReason={noAccessReason}
-                  onAuthRequired={() => onAuthRequired(post.id)}
-                  onSelect={() => onPostSelect?.(post.id)}
-                />
-              ))}
-            </div>
-          </div>
-        </m.div>
-      )}
-    </AnimatePresence>
+    <HeightPresence
+      show={!isSimilarSearching && !!similarPostResults && similarPostResults.posts.length > 0}
+      duration={150}
+      easing={EASE.easeOut}
+    >
+      <div className="px-3 pb-2">
+        <p className="text-[11px] font-medium text-muted-foreground/60 flex items-center gap-1 mb-1.5">
+          <LightBulbIcon className="w-3 h-3" />
+          <FormattedMessage id="widget.home.similar.heading" defaultMessage="Similar posts" />
+        </p>
+        <div className="space-y-0.5">
+          {(similarPostResults?.posts ?? []).slice(0, 3).map((post) => (
+            <WidgetPostRow
+              key={post.id}
+              post={post}
+              statusMap={statusMap}
+              compact
+              canVote={rowCanVote(post.board?.id)}
+              votingClosed={rowClosed(post.board?.id)}
+              ensureSessionThen={ensureSessionThen}
+              noAccessReason={noAccessReason}
+              onAuthRequired={() => onAuthRequired(post.id)}
+              onSelect={() => onPostSelect?.(post.id)}
+            />
+          ))}
+        </div>
+      </div>
+    </HeightPresence>
   )
 }
 
@@ -528,6 +561,7 @@ export function WidgetHomeAnimated({
   initialBoardSlug,
   confirmedBoardSlugs,
   composeRequest,
+  collapseRequest,
   onPostSelect,
   onPostCreated,
 }: WidgetHomeProps) {
@@ -551,6 +585,14 @@ export function WidgetHomeAnimated({
   // or the last one goes, not with every keystroke.
   const hasTitle = useStoreValue(title, (value) => value.trim() !== '')
   const [expanded, setExpanded] = useState(false)
+  // The pencil shows at once when the composer collapses, and shrinks out of
+  // the row (closing the gap after it) when it expands.
+  const pencil = usePresence<HTMLDivElement>(!expanded, (el) =>
+    el.animate(
+      { opacity: 0, transform: 'scale(0.8)', width: '0px', marginRight: '-10px' },
+      { duration: 200, easing: EASE.easeInOut, fill: 'forwards' }
+    )
+  )
   const [selectedBoardId, setSelectedBoardId] = useState(() =>
     resolveComposeBoardId(boards, undefined, defaultBoard)
   )
@@ -655,6 +697,9 @@ export function WidgetHomeAnimated({
   const signInRequired = !isIdentified && !!selectedBoardId && !canPost
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Only an identified visitor attaches files, never an anonymous one.
+  const attach = useAttachFiles()
+  const canAttach = isIdentified && canPost
 
   // The editor swallows onImageUpload rejections, so a failed session mint
   // would otherwise look like the attach did nothing (GH #464). Other upload
@@ -822,17 +867,28 @@ export function WidgetHomeAnimated({
     setEditorContent(null)
     setError(null)
     fieldAnswers.reset()
+    attach.reset()
   }
+
+  // Host `open({ view: 'feedback' })` lands here: the list, not a composer
+  // left open by an earlier new-post command or by the visitor.
+  const collapseForHost = useEffectEvent(collapseForm)
+  useEffect(() => {
+    if (!collapseRequest) return
+    if (composeRequest && composeRequest.nonce > collapseRequest) return
+    collapseForHost()
+  }, [collapseRequest])
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     const typedTitle = title.get()
-    if (!typedTitle.trim() || !selectedBoardId || isSubmitting) return
+    if (!typedTitle.trim() || !selectedBoardId || isSubmitting || attach.holdSubmit) return
     // The server refuses a post without the board's required answers.
     if (canPost && !fieldAnswers.check()) return
 
     setIsSubmitting(true)
     setError(null)
+    attach.setRefusal(null)
 
     try {
       if (!canPost) {
@@ -871,9 +927,16 @@ export function WidgetHomeAnimated({
         }
       }
 
-      const [{ getWidgetAuthHeaders }, { widgetCreatePublicPostFn }] = await Promise.all([
+      const [
+        { getWidgetAuthHeaders },
+        { widgetCreatePublicPostFn },
+        { throwIfAttachmentRefusal },
+        { throwIfPortalAccessRefusal },
+      ] = await Promise.all([
         import('@/lib/client/widget-auth'),
         import('@/lib/server/functions/widget/posts'),
+        import('@/lib/shared/files/attachment-refusal'),
+        import('@/lib/shared/widget/portal-access-refusal'),
       ])
       // Headers and session version are captured together: the vote the
       // server casts belongs to whichever principal made this request, even
@@ -881,17 +944,24 @@ export function WidgetHomeAnimated({
       const headers = getWidgetAuthHeaders()
       const votedPostsKey = widgetQueryKeys.votedPosts.bySession(getSessionVersion())
       const details = detailsRef.current
-      const result = await widgetCreatePublicPostFn({
-        data: {
-          boardId: selectedBoardId,
-          title: typedTitle.trim(),
-          content: (details?.html() ?? '').trim(),
-          contentJson: details?.json() as TiptapContent | undefined,
-          metadata: metadata ?? undefined,
-          ...fieldAnswers.payload,
-        },
-        headers,
-      })
+      const result = throwIfAttachmentRefusal(
+        throwIfPortalAccessRefusal(
+          await widgetCreatePublicPostFn({
+            data: {
+              boardId: selectedBoardId,
+              title: typedTitle.trim(),
+              content: (details?.html() ?? '').trim(),
+              contentJson: details?.json() as TiptapContent | undefined,
+              metadata: metadata ?? undefined,
+              ...fieldAnswers.payload,
+              ...(canAttach && attach.attachments?.length
+                ? { attachments: attach.attachments }
+                : {}),
+            },
+            headers,
+          })
+        )
+      )
 
       emitEvent('post:created', {
         id: result.id,
@@ -925,6 +995,16 @@ export function WidgetHomeAnimated({
 
       collapseForm()
     } catch (err) {
+      // A file the server would not take is worded under the files.
+      // The module is loaded by now (the submit above imported it); if even
+      // that failed, the error is not a refusal and gets the generic line.
+      const refusal = await import('@/lib/shared/files/attachment-refusal')
+        .then((m) => m.attachmentRefusalCodeOf(err))
+        .catch(() => null)
+      if (refusal) {
+        attach.setRefusal(refusal)
+        return
+      }
       // The board's fields changed since the widget loaded them: fetch them
       // again so the composer shows the questions the board asks now.
       if (isFieldsRefusal(err)) {
@@ -936,21 +1016,26 @@ export function WidgetHomeAnimated({
               id: 'widget.blocked',
               defaultMessage: "You can't post, vote or comment here.",
             })
-          : isReadOnlyRefusal(err)
+          : isPortalAccessRefusal(err)
             ? intl.formatMessage({
-                id: 'widget.readOnly',
-                defaultMessage: "This board isn't taking new feedback right now.",
+                id: 'widget.home.form.noAccess',
+                defaultMessage: "You don't have access to post on this board",
               })
-            : isFieldsRefusal(err)
+            : isReadOnlyRefusal(err)
               ? intl.formatMessage({
-                  id: 'widget.home.form.errorFieldsChanged',
-                  defaultMessage:
-                    "This board's questions may have changed. Check them and try again.",
+                  id: 'widget.readOnly',
+                  defaultMessage: "This board isn't taking new feedback right now.",
                 })
-              : intl.formatMessage({
-                  id: 'widget.home.form.errorNetwork',
-                  defaultMessage: 'Network error. Please try again.',
-                })
+              : isFieldsRefusal(err)
+                ? intl.formatMessage({
+                    id: 'widget.home.form.errorFieldsChanged',
+                    defaultMessage:
+                      "This board's questions may have changed. Check them and try again.",
+                  })
+                : intl.formatMessage({
+                    id: 'widget.home.form.errorNetwork',
+                    defaultMessage: 'Network error. Please try again.',
+                  })
       )
     } finally {
       setIsSubmitting(false)
@@ -967,60 +1052,47 @@ export function WidgetHomeAnimated({
     <form onSubmit={handleSubmit} className="flex flex-col h-full">
       <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
         <div className="w-full px-3 pt-2 pb-3">
-          <m.div
-            className="rounded-lg border border-border bg-card overflow-hidden"
-            initial={false}
-            animate={{
+          <div
+            className="rounded-lg border border-border bg-card overflow-hidden transition-shadow duration-200 ease-[cubic-bezier(0.42,0,0.58,1)]"
+            style={{
               boxShadow: expanded
                 ? '0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)'
                 : '0 1px 2px 0 rgb(0 0 0 / 0.05)',
             }}
-            transition={{ duration: 0.2 }}
           >
-            <AnimatePresence>
-              {expanded && boards.length > 0 && (
-                <m.div
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: 'auto', opacity: 1 }}
-                  exit={{ height: 0, opacity: 0 }}
-                  transition={{ duration: 0.2 }}
-                  className="overflow-hidden"
-                >
-                  <div className="flex items-center px-3 pt-2.5 pb-0.5">
-                    <span className="text-[11px] text-muted-foreground me-1">
-                      <FormattedMessage
-                        id="widget.home.posting.postingTo"
-                        defaultMessage="Posting to"
-                      />
-                    </span>
-                    <BoardSelectBoundary fallback={boardPlaceholder}>
-                      <Suspense fallback={boardPlaceholder}>
-                        <WidgetBoardSelect
-                          boards={boards}
-                          value={selectedBoardId}
-                          onValueChange={handleComposeBoardChange}
-                        />
-                      </Suspense>
-                    </BoardSelectBoundary>
-                  </div>
-                </m.div>
-              )}
-            </AnimatePresence>
+            <HeightPresence
+              show={expanded && boards.length > 0}
+              duration={200}
+              easing={EASE.easeInOut}
+            >
+              <div className="flex items-center px-3 pt-2.5 pb-0.5">
+                <span className="text-[11px] text-muted-foreground me-1">
+                  <FormattedMessage
+                    id="widget.home.posting.postingTo"
+                    defaultMessage="Posting to"
+                  />
+                </span>
+                <BoardSelectBoundary fallback={boardPlaceholder}>
+                  <Suspense fallback={boardPlaceholder}>
+                    <WidgetBoardSelect
+                      boards={boards}
+                      value={selectedBoardId}
+                      onValueChange={handleComposeBoardChange}
+                    />
+                  </Suspense>
+                </BoardSelectBoundary>
+              </div>
+            </HeightPresence>
 
             <div className="flex items-center gap-2.5 px-3 py-2.5">
-              <AnimatePresence>
-                {!expanded && (
-                  <m.div
-                    initial={false}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.8, width: 0, marginRight: -10 }}
-                    transition={{ duration: 0.2 }}
-                    className="flex-shrink-0 w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center"
-                  >
-                    <PencilIcon className="w-3.5 h-3.5 text-primary-ink" />
-                  </m.div>
-                )}
-              </AnimatePresence>
+              {pencil.mounted && (
+                <div
+                  ref={pencil.ref}
+                  className="flex-shrink-0 w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center"
+                >
+                  <PencilIcon className="w-3.5 h-3.5 text-primary-ink" />
+                </div>
+              )}
 
               <TitleInput
                 title={title}
@@ -1037,157 +1109,149 @@ export function WidgetHomeAnimated({
               />
             </div>
 
-            <AnimatePresence>
-              {expanded && (
-                <m.div
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: 'auto', opacity: 1 }}
-                  exit={{ height: 0, opacity: 0 }}
-                  transition={{ duration: 0.25, ease: [0.4, 0, 0.2, 1] }}
-                  className="overflow-hidden"
-                >
-                  <m.div
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    transition={{ duration: 0.2, delay: 0.1 }}
-                    className="px-3 pb-2"
-                  >
-                    <Suspense fallback={<RichTextEditorPlaceholder minHeight="80px" />}>
-                      <LazyRichTextEditor
-                        value={editorContent || ''}
-                        onDocumentChange={handleEditorChange}
-                        placeholder={intl.formatMessage({
-                          id: 'widget.home.input.details',
-                          defaultMessage: 'Add more details...',
-                        })}
-                        minHeight="80px"
-                        borderless
-                        features={{
-                          headings: true,
-                          codeBlocks: true,
-                          taskLists: true,
-                          blockquotes: true,
-                          dividers: true,
-                          tables: true,
-                          images: true,
-                          videos: true,
-                          embeds: true,
-                          quackbackEmbeds: true,
-                          bubbleMenu: true,
-                          slashMenu: true,
-                        }}
-                        onImageUpload={uploadMedia}
-                        onVideoUpload={uploadMedia}
-                        className="text-sm"
-                      />
-                    </Suspense>
-                  </m.div>
-
-                  <WidgetBoardFields answers={fieldAnswers} />
-
-                  <SimilarIdeas
-                    title={title}
-                    sessionVersion={sessionVersion}
-                    statusMap={statusMap}
-                    rowCanVote={rowCanVote}
-                    rowClosed={rowClosed}
-                    ensureSessionThen={ensureSessionThen}
-                    noAccessReason={voteNoAccessReason}
-                    onAuthRequired={handleAuthRequired}
-                    onPostSelect={onPostSelect}
+            <HeightPresence show={expanded} duration={250} easing="cubic-bezier(0.4, 0, 0.2, 1)">
+              <FadeInOnMount duration={200} delay={100} className="px-3 pb-2">
+                <Suspense fallback={<RichTextEditorPlaceholder minHeight="80px" />}>
+                  <LazyRichTextEditor
+                    value={editorContent || ''}
+                    onDocumentChange={handleEditorChange}
+                    placeholder={intl.formatMessage({
+                      id: 'widget.home.input.details',
+                      defaultMessage: 'Add more details...',
+                    })}
+                    minHeight="80px"
+                    borderless
+                    features={{
+                      headings: true,
+                      codeBlocks: true,
+                      taskLists: true,
+                      blockquotes: true,
+                      dividers: true,
+                      tables: true,
+                      images: true,
+                      videos: true,
+                      embeds: true,
+                      quackbackEmbeds: true,
+                      bubbleMenu: true,
+                      slashMenu: true,
+                    }}
+                    onImageUpload={uploadMedia}
+                    onVideoUpload={uploadMedia}
+                    // Each paragraph reads in its own direction, like the title.
+                    className="typed-field text-sm"
                   />
+                </Suspense>
+                {canAttach && (
+                  <AttachFilesField control={attach} Field={LazyWidgetOwnerAttachmentsField} />
+                )}
+              </FadeInOnMount>
 
-                  {error && (
-                    <div className="px-3 pb-2">
-                      <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                        {error}
-                      </div>
-                    </div>
-                  )}
+              <WidgetBoardFields answers={fieldAnswers} />
 
-                  <m.div
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    transition={{ duration: 0.2, delay: 0.15 }}
-                    className="border-t border-border bg-muted/30"
-                  >
-                    <div className="flex items-center justify-between px-3 py-2">
-                      <p className="text-[11px] text-muted-foreground truncate me-2">
-                        {selectedReadOnly ? (
+              <SimilarIdeas
+                title={title}
+                sessionVersion={sessionVersion}
+                statusMap={statusMap}
+                rowCanVote={rowCanVote}
+                rowClosed={rowClosed}
+                ensureSessionThen={ensureSessionThen}
+                noAccessReason={voteNoAccessReason}
+                onAuthRequired={handleAuthRequired}
+                onPostSelect={onPostSelect}
+              />
+
+              {error && (
+                <div className="px-3 pb-2">
+                  <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                    {error}
+                  </div>
+                </div>
+              )}
+
+              <FadeInOnMount
+                duration={200}
+                delay={150}
+                className="border-t border-border bg-muted/30"
+              >
+                <div className="flex items-center justify-between px-3 py-2">
+                  <p className="text-[11px] text-muted-foreground truncate me-2">
+                    {selectedReadOnly ? (
+                      <FormattedMessage
+                        id="widget.readOnly"
+                        defaultMessage="This board isn't taking new feedback right now."
+                      />
+                    ) : submitNoAccess ? (
+                      <FormattedMessage
+                        id="widget.home.posting.noAccess"
+                        defaultMessage="You don't have access to post on this board"
+                      />
+                    ) : boards.length > 0 && !selectedBoardId ? (
+                      // Submit is disabled until a board is picked; say so
+                      // rather than leaving a dead button unexplained.
+                      <FormattedMessage
+                        id="widget.home.posting.chooseBoard"
+                        defaultMessage="Choose a board to post"
+                      />
+                    ) : user ? (
+                      <FormattedMessage
+                        id="widget.home.posting.postingAs"
+                        defaultMessage="Posting as {name}"
+                        values={{
+                          name: (
+                            <Written className="font-medium text-foreground">
+                              {shownName(user.name, user.email)}
+                            </Written>
+                          ),
+                        }}
+                      />
+                    ) : signInRequired ? (
+                      <FormattedMessage
+                        id="widget.home.posting.signInRequired"
+                        defaultMessage="Sign in to post on this board"
+                      />
+                    ) : (
+                      <FormattedMessage
+                        id="widget.home.posting.postingAnonymously"
+                        defaultMessage="Posting anonymously"
+                      />
+                    )}
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    {canAttach && (
+                      <AttachFilesButton
+                        control={attach}
+                        disabled={isSubmitting}
+                        className="size-7"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={collapseForm}
+                      className="px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      <FormattedMessage id="widget.home.form.cancel" defaultMessage="Cancel" />
+                    </button>
+                    {!selectedReadOnly && (
+                      <button
+                        type="submit"
+                        disabled={!canSubmitForm || isSubmitting || attach.holdSubmit}
+                        className="px-3 py-1 text-xs font-medium rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                      >
+                        {isSubmitting ? (
                           <FormattedMessage
-                            id="widget.readOnly"
-                            defaultMessage="This board isn't taking new feedback right now."
-                          />
-                        ) : submitNoAccess ? (
-                          <FormattedMessage
-                            id="widget.home.posting.noAccess"
-                            defaultMessage="You don't have access to post on this board"
-                          />
-                        ) : boards.length > 0 && !selectedBoardId ? (
-                          // Submit is disabled until a board is picked; say so
-                          // rather than leaving a dead button unexplained.
-                          <FormattedMessage
-                            id="widget.home.posting.chooseBoard"
-                            defaultMessage="Choose a board to post"
-                          />
-                        ) : user ? (
-                          <FormattedMessage
-                            id="widget.home.posting.postingAs"
-                            defaultMessage="Posting as {name}"
-                            values={{
-                              name: (
-                                <span className="font-medium text-foreground">
-                                  {shownName(user.name, user.email)}
-                                </span>
-                              ),
-                            }}
-                          />
-                        ) : signInRequired ? (
-                          <FormattedMessage
-                            id="widget.home.posting.signInRequired"
-                            defaultMessage="Sign in to post on this board"
+                            id="widget.home.form.submitting"
+                            defaultMessage="Posting..."
                           />
                         ) : (
-                          <FormattedMessage
-                            id="widget.home.posting.postingAnonymously"
-                            defaultMessage="Posting anonymously"
-                          />
+                          <FormattedMessage id="widget.home.form.submit" defaultMessage="Post" />
                         )}
-                      </p>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={collapseForm}
-                          className="px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
-                        >
-                          <FormattedMessage id="widget.home.form.cancel" defaultMessage="Cancel" />
-                        </button>
-                        {!selectedReadOnly && (
-                          <button
-                            type="submit"
-                            disabled={!canSubmitForm || isSubmitting}
-                            className="px-3 py-1 text-xs font-medium rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-                          >
-                            {isSubmitting ? (
-                              <FormattedMessage
-                                id="widget.home.form.submitting"
-                                defaultMessage="Posting..."
-                              />
-                            ) : (
-                              <FormattedMessage
-                                id="widget.home.form.submit"
-                                defaultMessage="Post"
-                              />
-                            )}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </m.div>
-                </m.div>
-              )}
-            </AnimatePresence>
-          </m.div>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </FadeInOnMount>
+            </HeightPresence>
+          </div>
 
           {/* Popular ideas */}
           <div className="mt-2">
@@ -1218,7 +1282,8 @@ export function WidgetHomeAnimated({
                       id: 'widget.home.popular.search.label',
                       defaultMessage: 'Search popular posts',
                     })}
-                    className="flex-1 min-w-0 h-5 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/50 outline-none"
+                    dir="auto"
+                    className="typed-field flex-1 min-w-0 h-5 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/50 outline-none"
                   />
                   <button
                     type="button"
@@ -1289,7 +1354,7 @@ export function WidgetHomeAnimated({
                           : 'bg-muted/50 text-muted-foreground hover:bg-muted'
                       }`}
                     >
-                      {board.name}
+                      <span>{board.name}</span>
                     </button>
                   ))}
                 </div>
@@ -1303,7 +1368,7 @@ export function WidgetHomeAnimated({
                       defaultMessage: 'Scroll left',
                     })}
                   >
-                    <ChevronLeftIcon className="w-3 h-3 text-muted-foreground" />
+                    <ChevronLeftIcon className="rtl:-scale-x-100 w-3 h-3 text-muted-foreground" />
                   </button>
                 )}
                 {pills.canScrollRight && (
@@ -1316,7 +1381,7 @@ export function WidgetHomeAnimated({
                       defaultMessage: 'Scroll right',
                     })}
                   >
-                    <ChevronRightIcon className="w-3 h-3 text-muted-foreground" />
+                    <ChevronRightIcon className="rtl:-scale-x-100 w-3 h-3 text-muted-foreground" />
                   </button>
                 )}
               </div>
@@ -1357,6 +1422,7 @@ export function WidgetHomeAnimated({
                         key={post.id}
                         post={post}
                         statusMap={statusMap}
+                        translate
                         showBoard
                         canVote={rowCanVote(post.board?.id)}
                         votingClosed={rowClosed(post.board?.id)}
@@ -1411,6 +1477,7 @@ export function WidgetHomeAnimated({
                         key={post.id}
                         post={post}
                         statusMap={statusMap}
+                        translate
                         showBoard
                         canVote={rowCanVote(post.board?.id)}
                         votingClosed={rowClosed(post.board?.id)}
