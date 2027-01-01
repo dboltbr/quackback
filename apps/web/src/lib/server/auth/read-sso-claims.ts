@@ -50,12 +50,10 @@ export async function readSsoClaimsWithProvenance(
   const row = await db.query.account.findFirst({
     where: and(eq(account.userId, userId), eq(account.providerId, providerId)),
     columns: { idToken: true, accountId: true },
-    // Deterministic ordering. There is no uniqueness constraint on
-    // (user_id, provider_id), so a duplicate account row — which a change in
-    // which claim supplies the account identifier can create — would otherwise
-    // leave this reading whichever row the database happened to return, quite
-    // possibly a stale one, on every sign-in.
-    orderBy: desc(account.createdAt),
+    // One person may hold several accounts at one provider: there is no
+    // uniqueness constraint on (user_id, provider_id). Every sign-in updates the
+    // account it used, so the last updated one is the one signing in.
+    orderBy: desc(account.updatedAt),
   })
 
   // Prefer what the resolver actually validated this request. The stored ID
