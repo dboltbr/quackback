@@ -10,12 +10,22 @@ import { useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { widgetToggleVoteFn, widgetGetVotedPostsFn } from '@/lib/server/functions/widget/posts'
 import { getWidgetAuthHeaders, hasWidgetToken } from '@/lib/client/widget-auth'
+import { throwIfPortalAccessRefusal } from '@/lib/shared/widget/portal-access-refusal'
 import { sendToHost } from '@/lib/client/widget-bridge'
 import { voteCountKeys } from './use-post-vote'
 import type { PostId } from '@quackback/ids'
 
 /** Initial sessionVersion before any identify() call */
 export const INITIAL_SESSION_VERSION = 0
+
+/**
+ * The sessionVersion the widget starts on: one past the anonymous baseline
+ * when it adopts the visitor's portal session before its first render. The
+ * widget Home loader seeds the viewer's votes under this same version.
+ */
+export function startingSessionVersion(portalSessionAdopted: boolean): number {
+  return INITIAL_SESSION_VERSION + (portalSessionAdopted ? 1 : 0)
+}
 
 // Query keys for widget queries
 export const widgetQueryKeys = {
@@ -34,14 +44,19 @@ export const widgetQueryKeys = {
   },
   changelogDetail: {
     all: ['widget', 'changelog'] as const,
-    byId: (entryId: string, version: number) => ['widget', 'changelog', entryId, version] as const,
+    byId: (entryId: string, version: number, locale: string) =>
+      ['widget', 'changelog', entryId, locale, version] as const,
   },
   changelogList: {
     all: ['widget', 'changelogs'] as const,
-    bySession: (version: number) => ['widget', 'changelogs', version] as const,
+    bySession: (version: number, locale: string) =>
+      ['widget', 'changelogs', locale, version] as const,
   },
   changelogLabels: {
     bySession: (version: number) => ['widget', 'changelogLabels', version] as const,
+  },
+  statusBanner: {
+    bySession: (version: number) => ['widget', 'statusBanner', version] as const,
   },
   popularPosts: {
     list: (boardSlug: string | null, version: number) =>
@@ -133,8 +148,10 @@ export function useWidgetVote({
   const hasVoted = votedPosts?.has(postId) ?? false
 
   const voteMutation = useMutation({
-    mutationFn: (id: PostId) =>
-      widgetToggleVoteFn({ data: { postId: id }, headers: getWidgetAuthHeaders() }),
+    mutationFn: async (id: PostId) =>
+      throwIfPortalAccessRefusal(
+        await widgetToggleVoteFn({ data: { postId: id }, headers: getWidgetAuthHeaders() })
+      ),
     onMutate: async (id) => {
       const previouslyVoted = votedPosts?.has(id) ?? false
       const key = widgetQueryKeys.votedPosts.bySession(sessionVersionRef.current)

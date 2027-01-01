@@ -1,6 +1,7 @@
-import { isValidTypeId, type SegmentId, type UserId } from '@quackback/ids'
+import { isValidTypeId, type PrincipalId, type SegmentId, type UserId } from '@quackback/ids'
 import { claimPathIsUnsafe, getClaimByPath } from '@/lib/shared/oidc-claim-mapping'
 import type { ClaimRead } from './read-sso-claims'
+import { forgetRequestSegmentIds } from './request-session'
 
 export function oidcSegmentAdmissionFor(providerId: string) {
   const provider = process.env.OIDC_SEGMENT_ADMISSION_PROVIDER_ID
@@ -31,16 +32,24 @@ export async function reconcileSegmentAdmission(
   segmentId: SegmentId,
   allowed: boolean
 ): Promise<void> {
-  const { db, eq, principal } = await import('@/lib/server/db')
+  const { db, and, eq, ne, principal, userSegments } = await import('@/lib/server/db')
   const row = await db.query.principal.findFirst({
     where: eq(principal.userId, userId),
     columns: { id: true },
   })
   if (!row) throw new Error('No principal for OIDC segment admission')
-  const { reconcileSsoMemberships } =
-    await import('@/lib/server/domains/segments/segment-membership.service')
-  await reconcileSsoMemberships({
-    principalId: row.id,
-    desiredSegmentIds: allowed ? [segmentId] : [],
-  })
+  const principalId = row.id as PrincipalId
+  await db
+    .delete(userSegments)
+    .where(
+      and(
+        eq(userSegments.principalId, principalId),
+        eq(userSegments.addedBy, 'sso'),
+        allowed ? ne(userSegments.segmentId, segmentId) : undefined
+      )
+    )
+  forgetRequestSegmentIds()
+  if (!allowed) return
+  const { addMember } = await import('@/lib/server/domains/segments/segment-membership.service')
+  await addMember({ principalId, segmentId, source: 'sso', actor: null })
 }

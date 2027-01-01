@@ -113,8 +113,9 @@ export function stripCodeFences(text: string): string {
  *
  * Caveat: `require_parameters` gates on EVERY request parameter, so each must be
  * one the upstream providers advertise. Cap output with `max_tokens`, not
- * `max_completion_tokens` — no OpenRouter provider lists the latter, so pairing
+ * `max_completion_tokens`: no OpenRouter provider lists the latter, so pairing
  * it with this option routes to zero endpoints (a 404 "no endpoints found").
+ * `outputBudgetOptions` (./output-budget) picks the right field per endpoint.
  *
  * `AI_REQUIRE_PARAMETERS=false` disables the gate. Escape hatch for models
  * whose providers don't advertise `response_format` at all — with the gate on,
@@ -138,7 +139,7 @@ export function structuredOutputProviderOptions(): {
  * models whose providers do not advertise `reasoning` (GLM 5.3 Flash). Set
  * `AI_REASONING_EXCLUDE=true` for reasoning models such as DeepSeek v4 Flash,
  * whose json_schema streams otherwise prefix thinking as whitespace and kill
- * Ask AI. Callers that must round-trip `reasoning_details` (Quinn's tool loop)
+ * Ask AI. Callers that must round-trip `reasoning_details` (Quackback AI's tool loop)
  * should skip this helper.
  */
 export function reasoningExcludeProviderOptions(): { reasoning?: { exclude: true } } {

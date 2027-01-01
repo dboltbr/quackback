@@ -7,6 +7,7 @@
 import { z } from 'zod'
 import { PageLimitSchema } from './taxonomy'
 import { tiptapContentSchema } from './posts'
+import { MAX_MARKDOWN_LENGTH, MARKDOWN_TOO_LONG } from '../markdown-length'
 
 /**
  * Publish state schema
@@ -22,7 +23,7 @@ export const publishStateSchema = z.discriminatedUnion('type', [
  */
 export const createChangelogSchema = z.object({
   title: z.string().min(1).max(200),
-  content: z.string(),
+  content: z.string().max(MAX_MARKDOWN_LENGTH, MARKDOWN_TOO_LONG),
   contentJson: tiptapContentSchema.nullable().optional(),
   linkedPostIds: z.array(z.string()).optional(),
   categoryIds: z.array(z.string()).optional(),
@@ -36,6 +37,9 @@ export const createChangelogSchema = z.object({
    * to every subscriber.
    */
   segmentIds: z.array(z.string()).max(50).optional(),
+  /** Whether the widget's "What's new" card above the launcher may announce
+   *  this entry; default true. */
+  announceOnLauncher: z.boolean().optional(),
   /** Publish-time "Send email to subscribers" checkbox; default true. */
   notify: z.boolean().optional(),
 })
@@ -46,7 +50,7 @@ export const createChangelogSchema = z.object({
 export const updateChangelogSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1).max(200).optional(),
-  content: z.string().optional(),
+  content: z.string().max(MAX_MARKDOWN_LENGTH, MARKDOWN_TOO_LONG).optional(),
   contentJson: tiptapContentSchema.nullable().optional(),
   linkedPostIds: z.array(z.string()).optional(),
   categoryIds: z.array(z.string()).optional(),
@@ -60,6 +64,9 @@ export const updateChangelogSchema = z.object({
    * to every subscriber.
    */
   segmentIds: z.array(z.string()).max(50).optional(),
+  /** Whether the widget's "What's new" card above the launcher may announce
+   *  this entry; default true. */
+  announceOnLauncher: z.boolean().optional(),
   /** Publish-time "Send email to subscribers" checkbox; default true. */
   notify: z.boolean().optional(),
 })
@@ -102,6 +109,11 @@ export const listPublicChangelogsSchema = z.object({
   cursor: z.string().optional(),
   limit: PageLimitSchema,
 })
+
+/** The widget's reads also send the language the widget shows. */
+const widgetPageLocale = { locale: z.string().max(35).optional() }
+export const widgetListChangelogsSchema = listPublicChangelogsSchema.extend(widgetPageLocale)
+export const widgetGetChangelogSchema = getChangelogSchema.extend(widgetPageLocale)
 
 // Export types inferred from schemas
 export type CreateChangelogInput = z.infer<typeof createChangelogSchema>
