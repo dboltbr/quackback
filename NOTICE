@@ -4,7 +4,10 @@ Modified by DBolt on 2026-12-05: suppress the optional Powered by badge in
 self-hosted builds, reconcile portal admission from a configured OIDC provider
 on sign-in, and keep every GitHub reference out of the customer-visible
 portal. Updated to upstream v0.18.0 on 2027-01-01, with the domutils 4.1.2,
-es-toolkit 1.53.1 and js-yaml 4.3.3 security releases pinned. This distribution remains under the GNU Affero General Public License,
+es-toolkit 1.53.1 and js-yaml 4.3.3 security releases pinned. Also on
+2027-01-01: sign-in claims follow the account that just signed in when one
+person holds several at a provider, and the Brazilian Portuguese emails say
+"chamado". This distribution remains under the GNU Affero General Public License,
 version 3; see LICENSE. Upstream copyright and license notices remain in the
 corresponding source. The offer of Corresponding Source under AGPL-3.0
 section 13 is published in DBolt's terms of service, which deliver the source

@@ -1416,7 +1416,7 @@ async function refreshSsoProfile(
   const row = await db.query.account.findFirst({
     where: and(eq(account.userId, userId), eq(account.providerId, providerId)),
     columns: { id: true },
-    orderBy: desc(account.createdAt),
+    orderBy: desc(account.updatedAt),
   })
   if (!row) return
 
